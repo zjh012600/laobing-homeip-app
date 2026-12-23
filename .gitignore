@@ -1,0 +1,33 @@
+# 签名与本地配置（绝不进仓库）
+*.keystore
+*.jks
+local.properties
+keystore.properties
+
+# 构建产物
+*.apk
+*.apk.idsig
+*.aab
+build/
+build2/
+app/build/
+.gradle/
+captures/
+
+# 构建时拉取/放入的第三方二进制（见 THIRD_PARTY.md）
+libs/
+libs-full/
+app/src/main/jniLibs/
+*.aar
+*.jar
+*.so
+
+# Go 缓存（usque-fork 编译）
+usque-fork/gopath/
+usque-fork/gocache/
+usque-fork/go/
+
+# 本地杂项
+.DS_Store
+.idea/
+*.iml
