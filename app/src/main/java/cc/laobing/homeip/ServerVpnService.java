@@ -47,7 +47,7 @@ public class ServerVpnService extends VpnService {
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && ACTION_STOP.equals(intent.getAction())) {
-            stopping = true; activeGen = -1; stopProc();
+            stopping = true; activeGen = -1; ConnState.clear(ConnState.MODE_SERVER); stopProc();
             if (intent.getBooleanExtra("final", false)) stopSelf();
             return START_NOT_STICKY;
         }
@@ -60,6 +60,7 @@ public class ServerVpnService extends VpnService {
         if (ex != null) for (String ip : ex.split(",")) if (!ip.trim().isEmpty())
             try { exclude.add(OvpnService.ipToLong(ip.trim())); } catch (Exception ignored) {}
         stopping = false; activeGen = gen;
+        ConnState.beginServer(gen, name, intent.getStringExtra("proto"), intent.getStringExtra("srvName")); // v0.6.4 服务侧记真实状态
         startForeground(2, notification());
         new Thread(() -> runKernel(gen, config, name, exclude), "laobing-server").start();
         return START_NOT_STICKY;
@@ -141,21 +142,24 @@ public class ServerVpnService extends VpnService {
                 }
                 Thread.sleep(600);
             }
-            if (up) { blog(gen, "[服务器配对] 内核+hev就绪, SOCKS探活通, TUN全隧道已通"); bstate(gen, "CONNECTED"); }
+            if (up) { ConnState.setPhase(ConnState.MODE_SERVER, gen, ConnState.PHASE_CONNECTED);
+                blog(gen, "[服务器配对] 内核+hev就绪, SOCKS探活通, TUN全隧道已通"); bstate(gen, "CONNECTED"); }
             else if (!stopping && gen == activeGen) {
                 blog(gen, "[服务器配对] 连接失败: " + failWhy + ", 停TUN回退(不假报已连接)");
                 bstate(gen, "ERROR:连接失败");
+                ConnState.clear(ConnState.MODE_SERVER);
                 stopProc();
                 return;
             } else return;
             int code = proc.waitFor();
             if (!stopping && gen == activeGen) {
                 blog(gen, "[服务器配对] 内核退出 code=" + code);
+                ConnState.setPhase(ConnState.MODE_SERVER, gen, ConnState.PHASE_HELD); // TUN保持防回落, 不报未连接
                 bstate(gen, "DISCONNECTED");
             }
         } catch (Throwable t) {
             blog(gen, "[服务器配对] 启动异常: " + t);
-            if (!stopping && gen == activeGen) bstate(gen, "ERROR:" + t);
+            if (!stopping && gen == activeGen) { ConnState.setPhase(ConnState.MODE_SERVER, gen, ConnState.PHASE_HELD); bstate(gen, "ERROR:" + t); }
         }
     }
 
@@ -187,8 +191,8 @@ public class ServerVpnService extends VpnService {
         if (proc != null) { try { proc.destroy(); } catch (Exception ignored) {} proc = null; }
         if (tunFd != null) { try { tunFd.close(); } catch (Exception ignored) {} tunFd = null; }
     }
-    @Override public void onRevoke() { stopping = true; activeGen = -1; stopProc(); super.onRevoke(); }
-    @Override public void onDestroy() { stopping = true; stopProc(); super.onDestroy(); }
+    @Override public void onRevoke() { stopping = true; activeGen = -1; ConnState.clear(ConnState.MODE_SERVER); stopProc(); super.onRevoke(); }
+    @Override public void onDestroy() { stopping = true; ConnState.clear(ConnState.MODE_SERVER); stopProc(); super.onDestroy(); }
 
     Notification notification() {
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);

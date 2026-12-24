@@ -32,7 +32,7 @@ import kotlin.Unit;
 
 /** 云上老兵·家宽 App v0.1 双模式 MVP：免费直连 VPNGate / 我的服务器（配对占位）。Clean-room 自研。 */
 public class MainActivity extends Activity {
-    static final String APP_VERSION = "v0.6.2"; // 标题/反馈摘要共用, 与 manifest versionName 同步改
+    static final String APP_VERSION = "v0.6.4"; // 标题/反馈摘要共用, 与 manifest versionName 同步改
     // v0.6.1 反馈帖占位链接：博客帖子尚未发布，发布后必须核对实际 URL 再改此常量（改完发新版）。
     static final String FEEDBACK_URL = "https://laobing.loveyaogu.com/posts/homeip-app-feedback.html";
     // v0.6.2 版本更新检查: 查 GitHub 仓库最新 Release 的 tag_name 与当前 versionName 比较
@@ -106,6 +106,7 @@ public class MainActivity extends Activity {
     LinearLayout serverBar;
     // v0.4.9 一键连接(自动选最快): autoBusy覆盖测速+逐个尝试全程, autoGen取消令牌
     Button autoBtn; volatile boolean autoBusy = false, pendingAuto = false;
+    Button freeAutoBtn; volatile boolean pendingFreeAuto = false; // v0.6.3 免费一键: 测速完自动连最快
     volatile int autoGen = 0; List<Server.SubNode> autoQueue = new ArrayList<>();
     int autoIdx = 0; volatile Server.SubNode autoCandidate = null;
     final List<String> autoTriedFails = new ArrayList<>();
@@ -140,6 +141,7 @@ Button[] tabBtns = new Button[2];
         super.onCreate(b);
         installCrashLog();
         buildUi(); registerStateReceiver(); registerServerReceiver(); loadSavedServer(); // v0.1.3: 先出界面, 内核懒初始化(首次连接时), 启动期不碰 native/datastore
+        restoreConnState(true); // v0.6.4 Activity重建后从服务侧ConnState恢复, 隧道活着不误报未连接
         showLastCrash();
         SharedPreferences sp = getPreferences(MODE_PRIVATE);
         if (!sp.getBoolean("risk_ok", false)) {
@@ -158,6 +160,52 @@ Button[] tabBtns = new Button[2];
 
 
 
+    @Override protected void onResume() { super.onResume(); restoreConnState(false); } // v0.6.4 回前台核对真实状态
+    boolean restoredHeartbeat = false;
+    // v0.6.4 从服务侧单一事实源恢复连接状态: 本实例字段为空/过期时以ConnState为准
+    void restoreConnState(boolean fromCreate) {
+        if (!ConnState.active()) { if (fromCreate) updateCard(); return; }
+        if (ConnState.mode == ConnState.MODE_SERVER) {
+            if (serverCurrent != null && serverGen == ConnState.gen && connMode == 2) { updateCard(); return; }
+            connMode = 2; serverGen = ConnState.gen;
+            serverConnected = ConnState.phase == ConnState.PHASE_CONNECTED;
+            connected = serverConnected; manualStop = false;
+            connectedSrvName = ConnState.serverName.isEmpty() ? connectedSrvName : ConnState.serverName;
+            Server.SubNode found = null;
+            synchronized (subNodes) { for (Server.SubNode n : subNodes) if (n.name.equals(ConnState.label)) { found = n; break; } }
+            if (found == null) { found = new Server.SubNode(); found.name = ConnState.label; found.proto = ConnState.proto; found.server = ""; }
+            serverCurrent = found; current = null;
+            if (ConnState.exitIp != null) lastExitIp = ConnState.exitIp;
+            if (fromCreate) selectTab(1);
+            status.setText(ConnState.phase == ConnState.PHASE_CONNECTED
+                ? "状态：[服务器配对] 已连接 " + ConnState.label
+                : ConnState.phase == ConnState.PHASE_HELD
+                ? "状态：[服务器配对] 已断开（隧道保持防回落，点断开恢复直连或换节点重连）"
+                : "状态：[服务器配对] 状态核对中，连接中 " + ConnState.label + " …");
+            log("[状态恢复] 隧道仍在[服务器配对] " + ConnState.label + "，已恢复显示（不误报未连接）");
+            renderServer(); renderServerBar(); updateCard(); updateAutoBtn();
+            if (serverConnected && !restoredHeartbeat) { restoredHeartbeat = true; checkExit(); startHeartbeat(); }
+        } else if (ConnState.mode == ConnState.MODE_FREE) {
+            if (current != null && connGen == ConnState.gen && connMode == ConnState.connMode) { updateCard(); return; }
+            connMode = ConnState.connMode; connGen = ConnState.gen;
+            Node n = new Node(); n.ip = ConnState.freeIp; n.country = ConnState.freeCountry;
+            n.countryCode = ConnState.freeCountryCode; n.purity = ConnState.purity; n.configB64 = "";
+            current = n; serverCurrent = null; serverConnected = false;
+            connected = ConnState.phase == ConnState.PHASE_CONNECTED;
+            svcActive = true; manualStop = false; everConnected = connected;
+            dataPlaneUnknown = connected; // 自检口径未知, 出口请浏览器核对, 不假报验证中
+            if (ConnState.exitIp != null) lastExitIp = ConnState.exitIp;
+            if (fromCreate) selectTab(0);
+            status.setText(ConnState.phase == ConnState.PHASE_CONNECTED
+                ? "状态：已连接 " + ConnState.label
+                : ConnState.phase == ConnState.PHASE_HELD
+                ? "状态：已断开（隧道保持防回落，点断开恢复直连或重新连接）"
+                : "状态：状态核对中，连接中 " + ConnState.label + " …");
+            log("[状态恢复] 隧道仍在[免费连接] " + ConnState.label + "，已恢复显示（不误报未连接）");
+            updateCard();
+            if (connected && !restoredHeartbeat) { restoredHeartbeat = true; checkExit(); startHeartbeat(); }
+        }
+    }
     void stopOvpn() { stopOvpn(false); }
     void stopOvpn(boolean finalStop) {
         try { Intent svc = new Intent(this, OvpnService.class); svc.setAction(OvpnService.ACTION_STOP);
@@ -364,13 +412,22 @@ Button[] tabBtns = new Button[2];
             } else { bigState.setText((connected?(dataPlaneOk?"● 已连接 ":"◐ 控制面通·数据面验证中 "):"○ 连接中 ")+(connMode==1?"[WARP链式] ":"[直连] ")+countryCn(current)+" "+current.ip+(current.purity.isEmpty()?"":" · "+current.purity));
                 if (exitView!=null) { exitView.setVisibility(View.VISIBLE);
                     exitView.setText(lastExitIp!=null ? "出口 IP："+lastExitIp : "节点IP："+current.ip+"（出口NAT可能不同）"); } } }
-        else { bigFlag.setText("🌐"); bigState.setText("未连接 · 测速后连最快");
+        else if (ConnState.active()) { // v0.6.4 本地字段未恢复完也不许误报未连接
+            bigFlag.setText(ConnState.mode == ConnState.MODE_SERVER ? "🏠" : "🌐");
+            bigState.setText((ConnState.phase == ConnState.PHASE_CONNECTED ? "● 已连接 "
+                : ConnState.phase == ConnState.PHASE_HELD ? "○ 已断开（隧道保持防回落）"
+                : "◐ 状态核对中 ") + ConnState.label);
+            if (exitView != null) { exitView.setVisibility(View.VISIBLE);
+                exitView.setText(ConnState.exitIp != null ? "出口 IP：" + ConnState.exitIp : "出口 IP：待回读"); } }
+        else { bigFlag.setText("🌐"); bigState.setText("未连接 · 点下面大按钮开始");
             if (exitView!=null) {
                 if (tabMode==1 && panelExitIp!=null && !panelExitIp.isEmpty()) {
                     exitView.setVisibility(View.VISIBLE);
                     exitView.setText("当前面板出口："+panelExitIp);
                 } else exitView.setVisibility(View.GONE);
-            } } }); }
+            } }
+        if (freeAutoBtn != null && !pendingFreeAuto) freeAutoBtn.setText(connected || current != null ? "⏹ 断开连接" : "🚀 一键连接（自动选最快）");
+        }); }
     java.util.Set<String> favs(){ return new java.util.HashSet<>(getPreferences(MODE_PRIVATE).getStringSet("favs",new java.util.HashSet<>())); }
     boolean isFav(Node n){ return favs().contains(n.ip+":"+n.remotePort()); }
     void toggleFav(Node n){ java.util.Set<String> f=favs(); String k=n.ip+":"+n.remotePort();
@@ -378,6 +435,7 @@ Button[] tabBtns = new Button[2];
         getPreferences(MODE_PRIVATE).edit().putStringSet("favs",f).apply(); render(); }
     void selectTab(int m) { // v0.5.8 两Tab: 0免费连接 1服务器配对; 切换不断开连接, 状态卡全局可见
 tabMode = m;
+try { getPreferences(MODE_PRIVATE).edit().putInt("last_tab", m).apply(); } catch (Throwable ignored) {} // v0.6.4 记住上次Tab
 for (int i = 0; i < 2; i++) if (tabBtns[i]!= null) {
 tabBtns[i].setBackgroundColor(i == m? Color.rgb(21,101,192): Color.rgb(227,242,253));
 tabBtns[i].setTextColor(i == m? Color.WHITE: Color.rgb(13,71,161));}
@@ -385,8 +443,13 @@ if (directInfo!= null) directInfo.setVisibility(m == 0? View.VISIBLE: View.GONE)
 if (warpInfo!= null) warpInfo.setVisibility(m == 0? View.VISIBLE: View.GONE);
 if (serverScroll!= null) serverScroll.setVisibility(m == 1? View.VISIBLE: View.GONE); else if (serverPane!= null) serverPane.setVisibility(m == 1? View.VISIBLE: View.GONE);
 if (freePane!= null) freePane.setVisibility(m == 1? View.GONE: View.VISIBLE);
-if (m == 0) log("切到 免费连接 Tab（自动WARP前置，失败自动回退直连）");
-if (m == 1) log("切到 服务器配对 Tab（自己的家宽版服务器，五协议）");
+if (m == 0) log("切到 免费连接 Tab（点连接才启动WARP前置，失败自动回退直连）");
+if (m == 1) { log("切到 服务器配对 Tab（自己的家宽版服务器，五协议）");
+    // v0.6.4 用户拍板: 有服务器的人不用免费预热, 切过来立即停WARP内核+健康探活,
+    // 不耗资源/流量/电量, 不与服务器TUN探活打架; 免费连接正经WARP承载时保留(停了就是静默断活连接)
+    if (connMode == 1 && current != null && ConnState.mode == ConnState.MODE_FREE)
+        log("免费连接正经WARP承载中，暂不停WARP（断开免费连接或发起服务器连接时停）");
+    else stopWarp("切到服务器配对"); }
 updateCard(); // v0.5.9 未连接时服务器Tab显示面板出口, 免费Tab不显示无关出口位
 }
 Warp warp() { if (warp == null) { warp = new Warp(this, this::log);
@@ -399,15 +462,29 @@ Warp warp() { if (warp == null) { warp = new Warp(this, this::log);
 // v0.3.2 ensure去重: 真机20:24/20:25两次点连接排了两个ensure, 第一个失败回退直连后
 // 第二个还在后台重启WARP轮试干扰。并发请求只保留最新回调, 不重复排任务。
 boolean warpEnsuring = false; Runnable warpOkCb, warpFailCb; volatile boolean probeDirectFallback = false;
+volatile int warpCbGen = 0; // v0.6.4 停WARP时作废在途ensure回调, 不许切走后还回退直连抢跑
+void stopWarp(String why) {
+    boolean wasActive;
+    synchronized (this) { warpCbGen++; warpOkCb = warpFailCb = null; wasActive = warpEnsuring; }
+    if (warp != null) { wasActive = wasActive || warp.ready; warp.stop(); } // epoch作废ensure+停健康探活+杀内核
+    if (wasActive) log("已停WARP内核+健康探活（" + why + "，不后台耗资源；回免费区点连接再启动）");
+    if (warpState != null) runOnUiThread(() -> warpState.setText("WARP 未启动（免费区点连接时自动准备）"));
+}
 void ensureWarpThen(Runnable ok, Runnable fail) {
+// v0.6.4 WARP只在免费区用户操作时启动; 服务器Tab不预热(免费连接重连路径除外)
+if (tabMode == 1 && !(connMode == 1 && current != null)) {
+    log("当前在服务器配对Tab，不启动WARP预热"); return; }
+final int cbGen;
 synchronized (this) {
-    warpOkCb = ok; warpFailCb = fail;
+    warpOkCb = ok; warpFailCb = fail; cbGen = warpCbGen;
     if (warpEnsuring) { log("WARP 前置启动中，合并重复请求（不重复轮试）"); return; }
     warpEnsuring = true;
 }
 pool.execute(() -> { boolean good = warp().ensure();
 Runnable okCb, failCb;
-synchronized (this) { warpEnsuring = false; okCb = warpOkCb; failCb = warpFailCb; warpOkCb = warpFailCb = null; }
+synchronized (this) { warpEnsuring = false;
+    if (cbGen != warpCbGen) { okCb = failCb = null; } // 已切走停WARP, 回调作废
+    else { okCb = warpOkCb; failCb = warpFailCb; warpOkCb = warpFailCb = null; } }
 runOnUiThread(() -> { if (warpState!= null) warpState.setText(good
 ? "WARP 状态：已就绪[" + warp.channel + "]，CF 出口 " + warp.warpExit + "，端点 " + warp.endpointIp
 : "WARP 状态：启动失败，已回退直连");
@@ -433,7 +510,7 @@ void buildUi() {
         cardBg.setCornerRadius(24); card.setBackground(cardBg);
         bigFlag=tv("🌐",26,Color.WHITE); card.addView(bigFlag);
         LinearLayout cardCol=new LinearLayout(this); cardCol.setOrientation(LinearLayout.VERTICAL); cardCol.setPadding(12,0,0,0);
-        bigState=tv("未连接 · 测速后连最快",15,Color.WHITE); bigState.setTypeface(null,android.graphics.Typeface.BOLD);
+        bigState=tv("未连接 · 点下面大按钮开始",15,Color.WHITE); bigState.setTypeface(null,android.graphics.Typeface.BOLD);
         bigState.setMaxLines(2); cardCol.addView(bigState); // v0.5.9 不截断, 窄屏自动换行
         status = tv("状态：未连接", 12, Color.rgb(227,242,253)); status.setMaxLines(2); cardCol.addView(status);
         exitView = tv("", 12, Color.rgb(200,230,201)); exitView.setMaxLines(2); exitView.setVisibility(View.GONE);
@@ -441,24 +518,38 @@ void buildUi() {
         card.addView(cardCol, new LinearLayout.LayoutParams(0,-2,1)); root.addView(card);
  // v0.5.8 两Tab等宽(weight=1)窄屏不溢出; 切换Tab不断开当前连接
 LinearLayout tabs = new LinearLayout(this);
-String[] tabNames = {"免费连接", "服务器配对"};
+String[] tabNames = {"免费连接\n没服务器选这里", "服务器配对\n有自己的VPS选这里"}; // v0.6.3 Tab一句话讲清区别
 for (int i = 0; i < 2; i++) { final int m = i; tabBtns[i] = btn(tabNames[i]);
-tabBtns[i].setSingleLine(true); tabBtns[i].setTextSize(14);
+tabBtns[i].setSingleLine(false); tabBtns[i].setTextSize(14); tabBtns[i].setMinHeight(dp(52));
 tabBtns[i].setOnClickListener(v -> selectTab(m));
 tabs.addView(tabBtns[i], new LinearLayout.LayoutParams(0, -2, 1));}
 root.addView(tabs);
 directInfo = new LinearLayout(this); directInfo.setOrientation(LinearLayout.VERTICAL);
-directInfo.addView(tv("没服务器打开就能用：自动走 WARP 前置连志愿者家宽节点，WARP 不通自动回退直连，出口都是家宽 IP。白天高峰节点可能满员连不上。", 12, Color.rgb(84,110,122)));
+directInfo.addView(tv("👉 第一次用：点下面蓝色大按钮就行，自动测速、自动连最快的家宽出口，不用注册。高峰时可能要多试一两次。", 13, Color.rgb(13,71,161)));
 root.addView(directInfo);
 warpInfo = new LinearLayout(this); warpInfo.setOrientation(LinearLayout.VERTICAL);
-warpState = tv("WARP 状态：未启动，点测速/连最快自动免邮箱注册启动（失败自动直连）", 12, Color.rgb(21,101,192));
+warpState = tv("不用管下面这行，连接时自动准备。", 12, Color.rgb(120,130,135));
 warpInfo.addView(warpState);
 root.addView(warpInfo);
 
 
         freePane = new LinearLayout(this); freePane.setOrientation(LinearLayout.VERTICAL);
+        // v0.6.3 免费连接主按钮与服务器页对齐: 一个大按钮走完测速+连最快, 新手不用懂顺序
+        freeAutoBtn = btn("🚀 一键连接（自动选最快）");
+        freeAutoBtn.setSingleLine(true); freeAutoBtn.setTextSize(18);
+        freeAutoBtn.setTypeface(null, android.graphics.Typeface.BOLD);
+        freeAutoBtn.setBackgroundColor(Color.rgb(21,101,192)); freeAutoBtn.setTextColor(Color.WHITE);
+        freeAutoBtn.setOnClickListener(v -> {
+            if (connected || current != null) { pendingFreeAuto = false; disconnectAll("手动断开"); freeAutoBtn.setText("🚀 一键连接（自动选最快）"); return; }
+            if (nodes.isEmpty()) { toast("节点清单还没出来，等几秒再点，或点下面「刷新节点」"); return; }
+            pendingFreeAuto = true; freeAutoBtn.setText("⏳ 正在测速，马上自动连最快…");
+            status.setText("状态：正在帮你挑最快的节点，稍等…"); speedTest(); });
+        LinearLayout.LayoutParams freeAutoLp = new LinearLayout.LayoutParams(-1, dp(56));
+        freeAutoLp.setMargins(0, dp(4), 0, dp(4));
+        freePane.addView(freeAutoBtn, freeAutoLp);
+        freePane.addView(tv("下面是手动操作，不用管：", 12, Color.GRAY));
         LinearLayout row = new LinearLayout(this);
-        Button refresh = btn("刷新清单"), test = btn("测速"), fastest = btn("连最快"), disc = btn("断开");
+        Button refresh = btn("刷新节点"), test = btn("只测速"), fastest = btn("手动连最快"), disc = btn("断开");
         refresh.setOnClickListener(v -> refreshList());
         test.setOnClickListener(v -> speedTest());
         fastest.setOnClickListener(v -> { Node n = best(); if (n != null) connect(n); else toast(speedTested ? "没有可达节点，刷新清单再测速" : "先点测速，活节点出来再连最快"); });
@@ -466,7 +557,7 @@ root.addView(warpInfo);
         for (Button b: new Button[]{refresh, test, fastest, disc}) { b.setSingleLine(true);
 row.addView(b, new LinearLayout.LayoutParams(0, -2, 1));} // v0.3.0 等宽四等分窄屏不溢出
         freePane.addView(row);
-        freePane.addView(tv("点节点连接，长按收藏★/查纯净度。志愿者节点勿登银行与重要账号。", 12, Color.GRAY));
+        freePane.addView(tv("也可以直接点下面任意一个节点连接。免费节点是志愿者分享的，不要登录银行和重要账号。", 12, Color.GRAY));
         list = new ListView(this);
         adapter = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, new ArrayList<>()) {
             @Override public View getView(int pos, View cv, android.view.ViewGroup parent) {
@@ -493,17 +584,17 @@ row.addView(b, new LinearLayout.LayoutParams(0, -2, 1));} // v0.3.0 等宽四等
         pairedBar.setVisibility(View.GONE); pairedBar.setOnClickListener(v -> expandPairing()); // v0.4.5 配对后收起, 点展开修改
         serverPane.addView(pairedBar);
         pairPane = new LinearLayout(this); pairPane.setOrientation(LinearLayout.VERTICAL); serverPane.addView(pairPane);
-        pairPane.addView(tv("有自己的家宽服务器？打开服务器面板 → 节点订阅 → 复制订阅链接，粘贴到下面，点「拉取节点」。", 13, Color.DKGRAY));
-        serverInput = new EditText(this); serverInput.setHint("粘贴订阅链接（https://…）即可");
+        pairPane.addView(tv("先配对（只做一次）：\n第1步 打开你的服务器面板，点「节点订阅」\n第2步 复制订阅链接，粘贴到下面框里\n第3步 点下面「拉取节点」", 13, Color.DKGRAY));
+        serverInput = new EditText(this); serverInput.setHint("第2步：把复制的链接粘贴到这里");
         serverInput.setSingleLine(true); serverInput.setTextSize(14);
         serverInput.setText(getPreferences(MODE_PRIVATE).getString("server", ""));
         pairPane.addView(serverInput);
-        pairPane.addView(tv("链接在面板「节点订阅」页复制，就是你导入 v2rayN 的那个订阅地址，整条粘贴进来就行。", 12, Color.GRAY));
+        pairPane.addView(tv("就是你平时导入 v2rayN 的那个订阅地址，整条粘贴进来就行，不要只粘一半。", 12, Color.GRAY));
         Button collapseBtn = btn("收起"); collapseBtn.setSingleLine(true); collapseBtn.setTextSize(13);
         collapseBtn.setOnClickListener(v -> { if (subNodes.isEmpty()) toast("先粘贴订阅链接，点「拉取节点」"); else collapsePairing(); });
         pairPane.addView(collapseBtn); // v0.4.7 展开状态可收起, 与已配对一行来回切换, 默认收起
         LinearLayout srvRow = new LinearLayout(this);
-        Button fetchBtn = btn("拉取节点"), srvTest = btn("测速"), srvDisc = btn("断开"), scan = btn("扫码");
+        Button fetchBtn = btn("第3步 拉取节点"), srvTest = btn("测速"), srvDisc = btn("断开"), scan = btn("扫码(未上线)"); scan.setEnabled(false); scan.setTextColor(Color.GRAY);
         fetchBtn.setOnClickListener(v -> fetchSubscription());
         srvTest.setOnClickListener(v -> serverSpeedTest());
         srvDisc.setOnClickListener(v -> disconnectAll("手动断开[服务器配对]"));
@@ -513,7 +604,7 @@ row.addView(b, new LinearLayout.LayoutParams(0, -2, 1));} // v0.3.0 等宽四等
         serverPane.addView(srvRow); // v0.4.7 按钮行移出收起区: 收起后测速/断开仍可点, 不必展开露出订阅链接+令牌
         TextView sec1 = tv("① 连服务器", 15, Color.rgb(13,71,161));
         sec1.setTypeface(null, android.graphics.Typeface.BOLD); sec1.setPadding(0, dp(6), 0, 0); serverPane.addView(sec1);
-        TextView sec1Desc = tv("一键自动选最快，也可以手动点下面任意协议连接。", 12, Color.rgb(84,110,122));
+        TextView sec1Desc = tv("配对好以后，点蓝色大按钮就行，自动选最快。也可以手动点下面任意一行。", 12, Color.rgb(84,110,122));
         sec1Desc.setMaxLines(2); serverPane.addView(sec1Desc);
         // v0.4.9 一键连接大按钮: 自动测五协议选握手通且整圈最快, 失败自动换下一个; 连接中变断开
         autoBtn = btn("🚀 一键连接（自动选最快）");
@@ -604,7 +695,8 @@ logRow.addView(b, new LinearLayout.LayoutParams(0, -2, 1));}
         root.addView(rootLogLabel); root.addView(logRow);
         root.addView(logScroll, new LinearLayout.LayoutParams(-1, dp(180)));
  setContentView(root);
- selectTab(0);
+ selectTab(ConnState.active() ? (ConnState.mode == ConnState.MODE_SERVER ? 1 : 0)
+     : getPreferences(MODE_PRIVATE).getInt("last_tab", 0)); // v0.6.4 不再每次打开都回免费Tab
 }
     TextView tv(String s, int sp, int c) { TextView t = new TextView(this); t.setText(s); t.setTextSize(sp); t.setTextColor(c); t.setPadding(0, 3, 0, 3); return t; } // v0.4.5 全局收紧间距
     Button btn(String s) { Button b = new Button(this); b.setText(s); b.setTextSize(14); b.setPadding(4, 6, 4, 6); b.setMinHeight(0); b.setMinimumHeight(0); return b; } // v0.4.5 按钮高度压缩窄屏不溢出
@@ -812,7 +904,9 @@ logRow.addView(b, new LinearLayout.LayoutParams(0, -2, 1));}
                 for (Node n : got) { if (picked.size() >= Math.min(60, got.size())) break; if (!picked.contains(n)) picked.add(n); }
             nodes.addAll(picked); render();
             status.setText("状态：" + note + "，共 " + got.size() + " 台显示前 " + nodes.size() + "，点测速挑最快");
-            if(!autoTested && !connected){ autoTested=true; handler.postDelayed(this::speedTest,600); } });
+            // v0.6.4 打开App不自动测速、不自动拉起WARP: 用户点一键连接/只测速才启动
+            // (旧版自动测速在服务器连接活着时误报未连接+WARP与TUN探活打架)
+            });
     }
     String readAll(java.io.InputStream in) throws Exception {
         StringBuilder sb = new StringBuilder();
@@ -1046,6 +1140,8 @@ Socket sock = new Socket(); activeProbeSockets.add(sock);
     }
     static final int PROBE_CONCURRENCY = 6, PROBE_LIMIT = 24; // v0.2.6 只测精选前24台/并发6/3.5秒超时, 总时长<20秒(真机88台探活近50秒教训)
  void speedTest() {
+if (ConnState.active() || connected || current != null || serverConnected || serverCurrent != null) {
+    log("已有连接/隧道保持中，跳过免费测速（不覆盖连接状态，断开后再测）"); toast("已连接中，先断开再测速"); return; } // v0.6.4
 if (nodes.isEmpty()) { toast("清单还没出来"); return;}
 if (warp == null || !warp.ready) { // v0.5.8 免费连接先起WARP前置, 探活走链式; 全通道失败回退直连探活
 status.setText("状态：WARP 前置注册/启动中…");
@@ -1102,7 +1198,10 @@ void speedTestDirect(boolean directFallback) {
                 if (tcpOk + udpOk == 0) { // v0.2.6 探活全灭明示, 不误导成节点全死
                     status.setText("状态：当前网络探活全灭，按端口与官方分尝试连接（443/995等标准端口优先）");
                     log("当前网络探活全灭，按端口与官方分尝试连接");
-                } else status.setText("状态：测速完成，TCP可达 " + tcpOk + " 台，UDP探活 " + udpOk + " 台，未探活 " + unprobed + " 台，探活失败降级 " + dead + " 台（仍可连）");
+                } else if (!ConnState.active() && !connected && current == null) status.setText("状态：测速完成，TCP可达 " + tcpOk + " 台，UDP探活 " + udpOk + " 台，未探活 " + unprobed + " 台，探活失败降级 " + dead + " 台（仍可连）"); // v0.6.4 测速文案不覆盖连接状态
+                if (pendingFreeAuto) { pendingFreeAuto = false; Node bn = best();
+                    if (bn != null) { status.setText("状态：已挑好最快节点，正在连接…"); connect(bn); }
+                    else { toast("这次没挑到能连的节点，再点一次大按钮试试"); if (freeAutoBtn != null) freeAutoBtn.setText("🚀 一键连接（自动选最快）"); } }
             }); else runOnUiThread(this::render);
         }); }
     }
@@ -1286,6 +1385,8 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
         Intent svc = new Intent(this, OvpnService.class);
         svc.setAction(OvpnService.ACTION_START);
         svc.putExtra("config", sb.toString()); svc.putExtra("gen", gen);
+        svc.putExtra("connMode", connMode); svc.putExtra("ip", n.ip);
+        svc.putExtra("country", countryCn(n)); svc.putExtra("cc", n.countryCode); svc.putExtra("purity", n.purity); // v0.6.4 服务侧记状态
  svc.putExtra("excludeIps", String.join(",", Warp.allEndpointIps())); // v0.3.2 全部候选端点/32绕开TUN防回环(直连也带, TUN已起时WARP的WG UDP不被吞)
         try { if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(svc); else startService(svc);
               log("已启动自研 OvpnService（ovpn3 直调，legacy 算法开）"); }
@@ -1355,7 +1456,7 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
                 if (!connected || gen != heartbeatGen) return;
                 probeEperm = false; String ip = probeExit(); // 三源任一通即活, 防单站被墙/限流误判
                 if (ip == null && probeEperm) { if (!epermLogged) { epermLogged = true; log("保活探活无法判定（绑VPN网络EPERM，本App已排除出TUN），不判死不换台；出口请浏览器核对（后续同类不再刷屏）"); } fails = 0; continue; }
-                if (ip != null) { if (fails > 0) log("保活探活恢复, 出口 " + ip); fails = 0; lastExitIp = ip;
+                if (ip != null) { if (fails > 0) log("保活探活恢复, 出口 " + ip); fails = 0; lastExitIp = ip; ConnState.setExit(ip);
                     runOnUiThread(() -> { exitView.setVisibility(View.VISIBLE); exitView.setText("出口 IP：" + ip); }); }
                 else { log("保活探活失败 x" + (++fails) + "/3（三源全不通才计数）");
                     if (fails >= 3 && connected && gen == heartbeatGen && !manualStop) {
@@ -1467,7 +1568,7 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
                         + (dataPlaneOk ? " ⚠ 数据面通但出口非节点IP，疑未套上家宽/回读走直连"
                            : "（VPNGate NAT出口与节点IP不同属正常，以浏览器查到的出口为准）"));
                 else log("出口 IP 回读：" + ip + (cur != null && connMode != 2 ? " ✓ 与家宽节点一致" : ""));
-                lastExitIp = ip;
+                lastExitIp = ip; ConnState.setExit(ip);
                 runOnUiThread(() -> { exitView.setVisibility(View.VISIBLE); exitView.setText("出口 IP：" + ip); }); }
             catch (Exception ignored) {}
         });
@@ -1881,6 +1982,7 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
         beginAutoConnect();
     }
     void beginAutoConnect() {
+        stopWarp("发起服务器一键连接"); // v0.6.4 无条件停, 预热的WARP也不留
         final int gen = ++autoGen;
         autoBusy = true; autoQueue = new ArrayList<>(); autoIdx = 0;
         autoCandidate = null; autoTriedFails.clear();
@@ -1997,11 +2099,13 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
         manualStop = true; everConnected = false; heartbeatGen++; attemptToken++; connGen++;
         pendingLaunch = null; svcActive = false; attemptsLeft = 0; attemptQueue.clear();
         handler.removeCallbacksAndMessages(null); stopOvpn(true); closeForwarder();
-        if (warp != null) warp.stop();
+        stopWarp("发起服务器连接"); // v0.6.4
         if (probeProc != null) { probeProc.destroy(); probeProc = null; }
         manualStop = false; connMode = 2; serverCurrent = n; serverConnected = false; connected = false; current = null; lastExitIp = null; // v0.5.8 清免费连接残留, 出口等回读/面板值
         Srv asv = activeServer(); connectedSrvName = asv != null ? asv.name : null; renderServerBar();
         final int gen = ++serverGen;
+        Srv bsv = activeServer();
+        ConnState.beginServer(gen, n.name, n.proto, bsv != null ? bsv.name : ""); // v0.6.4 先记连接中, 服务确认后推进
         status.setText("状态：[服务器配对] 连接中 " + n.name + " …"); updateCard(); renderServer();
         pool.execute(() -> {
             String serverIp = null;
@@ -2020,6 +2124,8 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
             svc.putExtra("config", Server.connectConfig(n, serverIp));
             svc.putExtra("excludeIps", exclude);
             svc.putExtra("name", n.name); svc.putExtra("gen", gen);
+            svc.putExtra("proto", n.proto);
+            Srv csv = activeServer(); svc.putExtra("srvName", csv != null ? csv.name : ""); // v0.6.4
             runOnUiThread(() -> { try {
                 log("[服务器配对] 启动连接服务，等TUN建立…");
                 if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(svc); else startService(svc);
@@ -2027,6 +2133,7 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
         });
     }
     void stopServer(String why) {
+        ConnState.clear(ConnState.MODE_SERVER); // v0.6.4 真断开才清, 之后才显示未连接
         if (serverCurrent == null && !serverConnected) return;
         serverGen++; serverConnected = false;
         try { Intent svc = new Intent(this, ServerVpnService.class);
@@ -2041,11 +2148,11 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
         manualStop = true; everConnected = false; heartbeatGen++; attemptToken++; connGen++;
         pendingLaunch = null; svcActive = false; attemptsLeft = 0; attemptQueue.clear();
         handler.removeCallbacksAndMessages(null); stopOvpn(true); connected = false; closeForwarder();
-        if (warp != null) warp.stop();
+        stopWarp("手动断开"); // v0.6.4
         stopServer(why);
         log(why);
         try { if (wakeLock != null && wakeLock.isHeld()) wakeLock.release(); } catch (Throwable ignored) {}
-        current = null; connMode = 0; lastExitIp = null; status.setText("状态：已断开"); updateCard();
+        current = null; connMode = 0; lastExitIp = null; ConnState.clearAll(); status.setText("状态：已断开"); updateCard();
         updateAutoBtn(); // v0.5.9 断开后按当前Tab显示面板出口或隐藏出口位, 不再显示—
     }
     // ===== v0.4.2 出口节点：订阅链接 /s/<令牌> 同源派生面板接口 =====

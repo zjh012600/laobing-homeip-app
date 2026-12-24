@@ -1,30 +1,11 @@
 #!/bin/bash
 # 手工构建 v2：含全部传递依赖（v0.1 漏 coroutines/androidx/vpnstate 致启动 NoClassDefFound 崩溃）
-# 用法（环境变量）：
-#   JAVA_HOME       JDK 17 目录（必填，或 java 已在 PATH）
-#   ANDROID_HOME    Android SDK 目录（或 ANDROID_SDK_ROOT；必填）
-#   KEYSTORE        签名 keystore 路径（默认 ./debug.keystore，自己生成，见 README）
-#   KEYSTORE_PASS   keystore 密码（必填，不要把真实密码写进脚本/仓库）
-#   KEY_PASS        key 密码（默认同 KEYSTORE_PASS）
-#   VERSION         产物版本号（默认 0.6.2）
-# 前置：先跑 python3 fetch-deps.py 拉依赖到 libs-full/；
-#       app/src/main/jniLibs/arm64-v8a/ 下放 libmihomo.so、libusque.so（见 THIRD_PARTY.md）。
 set -e
 cd "$(dirname "$0")"
-VERSION="${VERSION:-0.6.2}"
-if [ -n "$JAVA_HOME" ]; then export PATH="$JAVA_HOME/bin:$PATH"; fi
-SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-if [ -z "$SDK" ]; then echo "请设置 ANDROID_HOME（Android SDK 目录）" >&2; exit 1; fi
-BT=$(ls -d "$SDK"/build-tools/* 2>/dev/null | sort -V | tail -1)
-AJAR="$SDK/platforms/android-34/android.jar"
-if [ -z "$BT" ] || [ ! -f "$AJAR" ]; then echo "SDK 里缺 build-tools 或 platforms/android-34" >&2; exit 1; fi
-if [ ! -d libs-full ]; then echo "缺 libs-full/，先跑 python3 fetch-deps.py" >&2; exit 1; fi
-for so in libmihomo.so libusque.so; do
-  if [ ! -f "app/src/main/jniLibs/arm64-v8a/$so" ]; then echo "缺 app/src/main/jniLibs/arm64-v8a/$so，见 THIRD_PARTY.md" >&2; exit 1; fi
-done
-KEYSTORE="${KEYSTORE:-debug.keystore}"
-if [ -z "$KEYSTORE_PASS" ]; then echo "请设置 KEYSTORE_PASS（keystore 密码）" >&2; exit 1; fi
-KEY_PASS="${KEY_PASS:-$KEYSTORE_PASS}"
+export JAVA_HOME=$HOME/workspace/laobing-phone-app/toolchain/jdk-17.0.21.1+2
+export PATH=$JAVA_HOME/bin:$PATH
+BT=$HOME/workspace/laobing-phone-app/toolchain/android-sdk/build-tools/android-14
+AJAR=$HOME/workspace/laobing-phone-app/toolchain/android-sdk/platforms/android-34/android.jar
 rm -rf build2 && mkdir -p build2/gen build2/classes build2/dex build2/aar build2/reszips
 
 # 选依赖：同 artifact 取最高版，排除 multiplatform 空包/common 重复类
@@ -155,9 +136,9 @@ mkdir -p lib/arm64-v8a && cp ../app/src/main/jniLibs/arm64-v8a/libmihomo.so lib/
 cp ../app/src/main/jniLibs/arm64-v8a/libusque.so lib/arm64-v8a/
 zip -q -r unsigned.apk classes*.dex lib assets && cd ..
 $BT/zipalign -f 4 build2/unsigned.apk build2/aligned.apk
-$BT/apksigner sign --ks "$KEYSTORE" --ks-pass "pass:$KEYSTORE_PASS" --key-pass "pass:$KEY_PASS" \
-  --out "laobing-homeip-v$VERSION.apk" build2/aligned.apk
-$BT/apksigner verify laobing-homeip-v$VERSION.apk && echo "SIGN OK"
-$BT/aapt2 dump badging laobing-homeip-v$VERSION.apk | head -5
-unzip -l laobing-homeip-v$VERSION.apk | head -30
-ls -lh laobing-homeip-v$VERSION.apk
+$BT/apksigner sign --ks debug.keystore --ks-pass pass:laobing123 --key-pass pass:laobing123 \
+  --out laobing-homeip-v0.6.4.apk build2/aligned.apk
+$BT/apksigner verify laobing-homeip-v0.6.4.apk && echo "SIGN OK"
+$BT/aapt2 dump badging laobing-homeip-v0.6.4.apk | head -5
+unzip -l laobing-homeip-v0.6.4.apk | head -30
+ls -lh laobing-homeip-v0.6.4.apk

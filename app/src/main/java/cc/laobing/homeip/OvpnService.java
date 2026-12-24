@@ -49,6 +49,11 @@ public class OvpnService extends VpnService {
     }
     void bstate(int gen, String s) {
         Log.i(TAG, "[gen=" + gen + "] state=" + s);
+        // v0.6.4 服务侧记真实状态: Activity重建后从ConnState恢复, 不误报未连接
+        if ("CONNECTED".equals(s)) ConnState.setPhase(ConnState.MODE_FREE, gen, ConnState.PHASE_CONNECTED);
+        else if (s.startsWith("CONNECTING")) ConnState.setPhase(ConnState.MODE_FREE, gen, ConnState.PHASE_CONNECTING);
+        else if ("DISCONNECTED".equals(s) || s.startsWith("ERROR:"))
+            ConnState.setPhase(ConnState.MODE_FREE, gen, ConnState.PHASE_HELD); // tunPersist保持防回落
         if (gen != activeGen && !"DISCONNECTED".equals(s) && !s.startsWith("ERROR:")) return;
         Intent i = new Intent(ACTION_STATE); i.setPackage(getPackageName());
         i.putExtra("state", s); i.putExtra("gen", gen); sendBroadcast(i);
@@ -144,7 +149,7 @@ public class OvpnService extends VpnService {
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && ACTION_STOP.equals(intent.getAction())) {
-            activeGen = -1; // 先失效 generation, 旧回调全丢弃(DISCONNECTED 除外作放行信号)
+            activeGen = -1; ConnState.clear(ConnState.MODE_FREE); // 先失效 generation, 旧回调全丢弃(DISCONNECTED 除外作放行信号)
             Client c = activeClient; if (c != null) { try { c.stop(); } catch (Throwable ignored) {} }
             if (intent.getBooleanExtra("final", false)) stopSelf();
             return START_NOT_STICKY;
@@ -158,6 +163,8 @@ public class OvpnService extends VpnService {
         String config = intent != null ? intent.getStringExtra("config") : null;
         if (config == null) { Log.i(TAG, "无 config，忽略"); return START_NOT_STICKY; }
         final int gen = intent.getIntExtra("gen", 0);
+        ConnState.beginFree(gen, intent.getIntExtra("connMode", 0), intent.getStringExtra("ip"),
+            intent.getStringExtra("country"), intent.getStringExtra("cc"), intent.getStringExtra("purity"));
         startForeground(1, notification());
         Client old = activeClient;
         activeGen = gen;
@@ -232,8 +239,8 @@ public class OvpnService extends VpnService {
         Client c = activeClient; if (c != null) { try { c.stop(); } catch (Throwable ignored) {} }
     }
 
-    @Override public void onRevoke() { Log.i(TAG, "onRevoke"); stopClient(); super.onRevoke(); }
-    @Override public void onDestroy() { stopClient(); super.onDestroy(); }
+    @Override public void onRevoke() { Log.i(TAG, "onRevoke"); ConnState.clear(ConnState.MODE_FREE); stopClient(); super.onRevoke(); }
+    @Override public void onDestroy() { ConnState.clear(ConnState.MODE_FREE); stopClient(); super.onDestroy(); }
 
     Notification notification() {
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
