@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cc.laobing.homeip" android:versionCode="64" android:versionName="0.6.4">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cc.laobing.homeip" android:versionCode="67" android:versionName="0.6.7">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />

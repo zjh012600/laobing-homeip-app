@@ -36,3 +36,14 @@
 - `local.properties`（本机 SDK 路径）
 - `libs/`、`libs-full/`（构建时由 fetch-deps.py 拉取）
 - 历史 APK、构建目录
+
+## 4. v0.6.5 起新增：国内直连规则库（不进仓库）
+
+| 文件 | 大小 | 来源 |
+|---|---|---|
+| app/src/main/assets/geoip.metadb | 约 8.2 MB | MetaCubeX/meta-rules-dat geoip.metadb |
+| app/src/main/assets/geosite.dat | 约 4.2 MB | MetaCubeX/meta-rules-dat geosite.dat |
+
+`app/src/main/assets/cn_routes.txt`（CN 网段文本）进仓库。两个二进制规则库
+构建前从上游下载放入 assets/，或从 Release APK 解包取出；App 内也会
+168 小时自动更新。

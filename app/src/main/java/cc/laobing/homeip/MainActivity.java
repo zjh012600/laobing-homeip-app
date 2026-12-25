@@ -32,7 +32,7 @@ import kotlin.Unit;
 
 /** 云上老兵·家宽 App v0.1 双模式 MVP：免费直连 VPNGate / 我的服务器（配对占位）。Clean-room 自研。 */
 public class MainActivity extends Activity {
-    static final String APP_VERSION = "v0.6.4"; // 标题/反馈摘要共用, 与 manifest versionName 同步改
+    static final String APP_VERSION = "v0.6.7"; // 标题/反馈摘要共用, 与 manifest versionName 同步改
     // v0.6.1 反馈帖占位链接：博客帖子尚未发布，发布后必须核对实际 URL 再改此常量（改完发新版）。
     static final String FEEDBACK_URL = "https://laobing.loveyaogu.com/posts/homeip-app-feedback.html";
     // v0.6.2 版本更新检查: 查 GitHub 仓库最新 Release 的 tag_name 与当前 versionName 比较
@@ -100,7 +100,8 @@ public class MainActivity extends Activity {
     org.json.JSONArray exitCountriesData; JSONObject exitCurrent; String selectedExitCountry = "", exitSwitchLabel = "";
     final List<JSONObject> allExitNodes = new ArrayList<>(); // v0.5.9 国家网格筛选只影响显示, 不动切换接口
     // v0.4.8 多服务器配对: 列表+横排标签条, 每台保存订阅链接/节点原文/出口缓存
-    static class Srv { String name="", url="", raw="", exitCache=""; }
+    static class Srv { String name="", url="", raw="", exitCache=""; String kind="pair"; } // v0.6.7 kind: pair=自家服务器配对 import=导入订阅/节点
+    EditText importInput;
     final List<Srv> servers = new ArrayList<>();
     volatile int activeSrv = -1; volatile String connectedSrvName = null; boolean addingServer = false;
     LinearLayout serverBar;
@@ -524,6 +525,24 @@ tabBtns[i].setSingleLine(false); tabBtns[i].setTextSize(14); tabBtns[i].setMinHe
 tabBtns[i].setOnClickListener(v -> selectTab(m));
 tabs.addView(tabBtns[i], new LinearLayout.LayoutParams(0, -2, 1));}
 root.addView(tabs);
+// v0.6.5 国内直连开关(默认开, 两模式都生效, 与Windows同口径): 改完断开重连生效
+LinearLayout chinaRow = new LinearLayout(this); chinaRow.setOrientation(LinearLayout.HORIZONTAL);
+chinaRow.setGravity(android.view.Gravity.CENTER_VERTICAL); chinaRow.setPadding(4, dp(2), 4, dp(2));
+LinearLayout chinaCol = new LinearLayout(this); chinaCol.setOrientation(LinearLayout.VERTICAL);
+TextView chinaTitle = tv("国内直连（默认开）", 14, Color.rgb(13,71,161));
+chinaTitle.setTypeface(null, android.graphics.Typeface.BOLD); chinaCol.addView(chinaTitle);
+chinaCol.addView(tv("国内网站/应用不绕国外，直接走本地网络，快很多；关掉=全部走家宽出口。改完断开重连才生效。", 12, Color.rgb(84,110,122)));
+chinaRow.addView(chinaCol, new LinearLayout.LayoutParams(0, -2, 1));
+Switch chinaSwitch = new Switch(this);
+chinaSwitch.setChecked(ChinaDirect.enabled(this));
+chinaSwitch.setOnCheckedChangeListener((v, on) -> {
+    ChinaDirect.setEnabled(this, on);
+    log("[国内直连] 开关" + (on ? "开: 国内直走本地网络, 国外走家宽" : "关: 全部走家宽出口")
+            + ((connected || serverCurrent != null || current != null) ? "（当前连接不变，断开重连后生效）" : ""));
+    if (connected || serverCurrent != null || current != null) toast("已保存，断开重连后生效");
+});
+chinaRow.addView(chinaSwitch, new LinearLayout.LayoutParams(-2, -2));
+root.addView(chinaRow);
 directInfo = new LinearLayout(this); directInfo.setOrientation(LinearLayout.VERTICAL);
 directInfo.addView(tv("👉 第一次用：点下面蓝色大按钮就行，自动测速、自动连最快的家宽出口，不用注册。高峰时可能要多试一两次。", 13, Color.rgb(13,71,161)));
 root.addView(directInfo);
@@ -593,6 +612,15 @@ row.addView(b, new LinearLayout.LayoutParams(0, -2, 1));} // v0.3.0 等宽四等
         Button collapseBtn = btn("收起"); collapseBtn.setSingleLine(true); collapseBtn.setTextSize(13);
         collapseBtn.setOnClickListener(v -> { if (subNodes.isEmpty()) toast("先粘贴订阅链接，点「拉取节点」"); else collapsePairing(); });
         pairPane.addView(collapseBtn); // v0.4.7 展开状态可收起, 与已配对一行来回切换, 默认收起
+        // v0.6.7 导入其它订阅(与Windows对齐): 机场订阅链接/单节点链接, 与服务器配对并存分组
+        pairPane.addView(tv("导入链接（机场订阅、别人分享的节点链接都能粘）：", 13, Color.DKGRAY));
+        importInput = new EditText(this);
+        importInput.setHint("粘贴订阅链接，或 vless/vmess/ss/trojan 等节点链接，一次可粘多条");
+        importInput.setTextSize(13); importInput.setMinLines(2); importInput.setMaxLines(4);
+        pairPane.addView(importInput);
+        Button importBtn = btn("导入链接"); importBtn.setSingleLine(true); importBtn.setTextSize(13);
+        importBtn.setOnClickListener(v -> importLinks());
+        pairPane.addView(importBtn);
         LinearLayout srvRow = new LinearLayout(this);
         Button fetchBtn = btn("第3步 拉取节点"), srvTest = btn("测速"), srvDisc = btn("断开"), scan = btn("扫码(未上线)"); scan.setEnabled(false); scan.setTextColor(Color.GRAY);
         fetchBtn.setOnClickListener(v -> fetchSubscription());
@@ -602,6 +630,15 @@ row.addView(b, new LinearLayout.LayoutParams(0, -2, 1));} // v0.3.0 等宽四等
         for (Button b: new Button[]{fetchBtn, srvTest, srvDisc, scan}) { b.setSingleLine(true); b.setTextSize(13);
             srvRow.addView(b, new LinearLayout.LayoutParams(0, -2, 1)); }
         serverPane.addView(srvRow); // v0.4.7 按钮行移出收起区: 收起后测速/断开仍可点, 不必展开露出订阅链接+令牌
+        LinearLayout srvRow2 = new LinearLayout(this); // v0.6.7 更新订阅/排序(与Windows对齐)
+        Button updBtn = btn("🔄 更新订阅"), sortBtn = btn("↕ 按延时排序"), updAllBtn = btn("🔄 更新全部");
+        updBtn.setOnClickListener(v -> updateSubscription(activeSrv, true));
+        sortBtn.setOnClickListener(v -> { synchronized (subNodes) { Server.sortByLatency(subNodes); }
+            renderServer(); toast("已按延时排序（通的在前，不通沉底）"); });
+        updAllBtn.setOnClickListener(v -> updateAllSubscriptions());
+        for (Button b: new Button[]{updBtn, sortBtn, updAllBtn}) { b.setSingleLine(true); b.setTextSize(13);
+            srvRow2.addView(b, new LinearLayout.LayoutParams(0, -2, 1)); }
+        serverPane.addView(srvRow2);
         TextView sec1 = tv("① 连服务器", 15, Color.rgb(13,71,161));
         sec1.setTypeface(null, android.graphics.Typeface.BOLD); sec1.setPadding(0, dp(6), 0, 0); serverPane.addView(sec1);
         TextView sec1Desc = tv("配对好以后，点蓝色大按钮就行，自动选最快。也可以手动点下面任意一行。", 12, Color.rgb(84,110,122));
@@ -620,8 +657,13 @@ row.addView(b, new LinearLayout.LayoutParams(0, -2, 1));} // v0.3.0 等宽四等
             @Override public View getView(int pos, View cv, android.view.ViewGroup parent) {
                 TextView t=(TextView)super.getView(pos,cv,parent); t.setTextSize(13); t.setPadding(12,6,12,6);
                 Server.SubNode n=pos<subNodes.size()?subNodes.get(pos):null;
-                if(n!=null && n==serverCurrent && serverConnected){ t.setBackgroundColor(Color.rgb(200,230,201)); t.setTextColor(Color.rgb(27,94,32)); }
-                else if(n!=null && n.unreachable()){ t.setBackgroundColor(Color.rgb(238,238,238)); t.setTextColor(Color.rgb(158,158,158)); } // v0.4.9 测速不通标灰, 仍可手动点
+                // v0.6.5 直出协议(Hy2等)整行标红: 出口是服务器IP不是家宽, 与面板红=直连同口径
+                boolean direct = n != null && n.directExit();
+                if(n!=null && n==serverCurrent && serverConnected){ t.setBackgroundColor(Color.rgb(200,230,201));
+                    t.setTextColor(direct ? Color.rgb(183,28,28) : Color.rgb(27,94,32)); }
+                else if(n!=null && n.unreachable()){ t.setBackgroundColor(Color.rgb(238,238,238));
+                    t.setTextColor(direct ? Color.rgb(198,120,120) : Color.rgb(158,158,158)); } // v0.4.9 测速不通标灰, 仍可手动点
+                else if(direct){ t.setBackgroundColor(Color.rgb(255,235,238)); t.setTextColor(Color.rgb(183,28,28)); }
                 else { t.setBackgroundColor(Color.WHITE); t.setTextColor(Color.rgb(38,50,56)); }
                 return t; } };
         serverList.setAdapter(serverAdapter);
@@ -708,7 +750,7 @@ logRow.addView(b, new LinearLayout.LayoutParams(0, -2, 1));}
         for (char ch : new char[]{'/', ':', '?'}) { int i = host.indexOf(ch); if (i >= 0 && i < cut) cut = i; }
         host = host.substring(0, cut); String first = host.split("\\.")[0];
         Srv a = activeServer();
-        pairedBar.setText("✅ 已配对 " + (a != null && !a.name.isEmpty() ? a.name : first.isEmpty() ? "服务器" : first + (host.contains(".") ? "…" : "")) + "（点展开修改）");
+        pairedBar.setText((a != null && "import".equals(a.kind) ? "✅ 已导入 " : "✅ 已配对 ") + (a != null && !a.name.isEmpty() ? a.name : first.isEmpty() ? "服务器" : first + (host.contains(".") ? "…" : "")) + "（点展开修改/导入）");
         pairPane.setVisibility(View.GONE); pairedBar.setVisibility(View.VISIBLE); }); }
     void expandPairing() { if (pairPane != null) pairPane.setVisibility(View.VISIBLE); if (pairedBar != null) pairedBar.setVisibility(View.GONE); }
     void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
@@ -767,6 +809,7 @@ logRow.addView(b, new LinearLayout.LayoutParams(0, -2, 1));}
         List<String> secrets = new ArrayList<>();
         for (Srv v : servers) if (v.url != null && !v.url.isEmpty()) secrets.add(v.url);
         if (serverInput != null) secrets.add(serverInput.getText().toString());
+        if (importInput != null) secrets.add(importInput.getText().toString());
         secrets.add(getPreferences(MODE_PRIVATE).getString("server", ""));
         String[] bt = panelBaseToken(); if (bt != null) secrets.add(bt[1]);
         synchronized (subNodes) { for (Server.SubNode n : subNodes) Feedback.addYamlSecrets(n.yamlBlock, secrets); }
@@ -1388,6 +1431,9 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
         svc.putExtra("connMode", connMode); svc.putExtra("ip", n.ip);
         svc.putExtra("country", countryCn(n)); svc.putExtra("cc", n.countryCode); svc.putExtra("purity", n.purity); // v0.6.4 服务侧记状态
  svc.putExtra("excludeIps", String.join(",", Warp.allEndpointIps())); // v0.3.2 全部候选端点/32绕开TUN防回环(直连也带, TUN已起时WARP的WG UDP不被吞)
+        svc.putExtra("chinaDirect", ChinaDirect.enabled(this)); // v0.6.5 国内直连开关
+        log("[国内直连] " + (ChinaDirect.enabled(this)
+                ? "开（免费模式按IP分流: 国内IP不进隧道直走本地网络）" : "关（全部走家宽）"));
         try { if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(svc); else startService(svc);
               log("已启动自研 OvpnService（ovpn3 直调，legacy 算法开）"); }
         catch (Throwable t) { log("启动 OvpnService 异常：" + t); }
@@ -1578,8 +1624,9 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
     void renderServer() { final List<Server.SubNode> snap = new ArrayList<>(subNodes);
         runOnUiThread(() -> { if (serverAdapter == null) return;
         if (serverList != null) { // v0.5.9 按协议数给足高度, 五条完整显示; 超过五条列表内滚动
+            // v0.6.5 直出行多一行红字警告, 行高62->80dp防裁切
             android.view.ViewGroup.LayoutParams lp = serverList.getLayoutParams();
-            lp.height = dp(62 * Math.max(1, Math.min(5, snap.size())));
+            lp.height = dp(84 * Math.max(1, Math.min(10, snap.size()))); // v0.6.7 导入几百节点最多露10行, 框内滚动
             serverList.setLayoutParams(lp);
         }
         serverAdapter.clear();
@@ -1607,7 +1654,7 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
         try {
             org.json.JSONArray arr = new org.json.JSONArray();
             for (Srv v : servers) arr.put(new JSONObject()
-                .put("name", v.name).put("url", v.url).put("raw", v.raw).put("exit", v.exitCache));
+                .put("name", v.name).put("url", v.url).put("raw", v.raw).put("exit", v.exitCache).put("kind", v.kind));
             getPreferences(MODE_PRIVATE).edit()
                 .putString("servers_v2", arr.toString()).putInt("servers_active", activeSrv).apply();
         } catch (Exception ignored) {}
@@ -1617,7 +1664,7 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
         for (int i = 0; i < servers.size(); i++) {
             Srv v = servers.get(i); final int idx = i;
             boolean isConn = serverConnected && v.name.equals(connectedSrvName);
-            Button b = btn((isConn ? "🟢 " : "") + v.name);
+            Button b = btn((isConn ? "🟢 " : "import".equals(v.kind) ? "📥 " : "🏠 ") + v.name + " " + Server.parseSubscription(v.raw).size());
             b.setSingleLine(true); b.setTextSize(14);
             if (i == activeSrv) { b.setBackgroundColor(Color.rgb(21,101,192)); b.setTextColor(Color.WHITE); }
             b.setOnClickListener(x -> switchServer(idx));
@@ -1636,7 +1683,8 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
         if (idx < 0 || idx >= servers.size()) return;
         Srv v = servers.get(idx);
         new AlertDialog.Builder(this).setTitle(v.name)
-            .setItems(new String[]{"改名", "删除这台"}, (d, w) -> {
+            .setItems(new String[]{"改名", "更新订阅", "删除这台"}, (d, w) -> {
+                if (w == 1) { updateSubscription(idx, true); return; }
                 if (w == 0) {
                     EditText et = new EditText(this); et.setText(v.name); et.setSingleLine(true);
                     new AlertDialog.Builder(this).setTitle("改名").setView(et)
@@ -1648,7 +1696,7 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
                         .setNegativeButton("取消", null).show();
                 } else {
                     new AlertDialog.Builder(this).setTitle("删除 " + v.name + "？")
-                        .setMessage("只删手机里的配对记录，不动服务器。")
+                        .setMessage("import".equals(v.kind) ? "只删手机里的导入记录。" : "只删手机里的配对记录，不动服务器。")
                         .setPositiveButton("删除", (d2, w2) -> deleteServer(idx))
                         .setNegativeButton("取消", null).show();
                 } }).show();
@@ -1683,7 +1731,9 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
         List<Server.SubNode> got = Server.parseSubscription(v.raw);
         synchronized (subNodes) { subNodes.clear(); subNodes.addAll(got); }
         renderServer(); renderServerBar();
-        if (!got.isEmpty()) { collapsePairing(); selectedExitCountry = "";
+        if (!got.isEmpty() && "import".equals(v.kind)) { collapsePairing();
+            runOnUiThread(() -> exitPane.setVisibility(View.GONE)); } // 导入组无换出口
+        else if (!got.isEmpty()) { collapsePairing(); selectedExitCountry = "";
             if (!v.exitCache.isEmpty()) { try { renderExit(new JSONObject(v.exitCache));
                 runOnUiThread(() -> exitPane.setVisibility(View.VISIBLE)); } catch (Exception ignored) {} }
             else { exitNodes.clear(); allExitNodes.clear(); exitCurrent = null; exitCountriesData = null;
@@ -1702,7 +1752,7 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
                 for (int i = 0; i < arr.length(); i++) { JSONObject o = arr.optJSONObject(i);
                     if (o == null) continue; Srv v = new Srv();
                     v.name = o.optString("name"); v.url = o.optString("url");
-                    v.raw = o.optString("raw"); v.exitCache = o.optString("exit");
+                    v.raw = o.optString("raw"); v.exitCache = o.optString("exit"); v.kind = o.optString("kind", "pair");
                     if (!v.raw.isEmpty() || !v.url.isEmpty()) servers.add(v); }
             } catch (Exception ignored) {}
         }
@@ -1724,6 +1774,116 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
                 + "（点测速实测延迟，点节点连接，＋添加加新台）");
             applyServer(v);
         }
+    }
+
+    // ===== v0.6.7 导入其它订阅(机场订阅+单节点链接, 与Windows对齐) =====
+    void importLinks() {
+        String text = importInput == null ? "" : importInput.getText().toString().trim();
+        if (text.isEmpty()) { toast("先粘贴订阅链接或节点链接"); return; }
+        boolean singleUrl = text.startsWith("http") && !text.contains("\n")
+            && !text.contains("vless://") && !text.contains("vmess://") && !text.contains("ss://")
+            && !text.contains("trojan://") && !text.contains("hysteria") && !text.contains("tuic://")
+            && !text.contains("anytls://") && !text.contains("socks");
+        if (!singleUrl) { // 节点链接(可多条)/Clash YAML/base64: 直接解析成导入组, 无订阅可更新
+            List<Server.SubNode> got = Server.parseSubscription(text);
+            if (got.isEmpty()) { toast("没认出链接：粘贴订阅链接，或 vless/vmess/ss/trojan 等节点链接");
+                log("[导入] 粘贴内容没解析出节点"); return; }
+            onImportOk("", text, got, "导入节点");
+            return;
+        }
+        for (int i = 0; i < servers.size(); i++)
+            if (text.equals(servers.get(i).url)) { toast("这个订阅已经导入过了：" + servers.get(i).name);
+                switchServer(i); return; }
+        status.setText("状态：[导入] 拉取订阅中…");
+        pool.execute(() -> {
+            try {
+                String[] bodyTitle = httpGetWithTitle(text);
+                List<Server.SubNode> got = Server.parseSubscription(bodyTitle[0]);
+                if (got.isEmpty()) { runOnUiThread(() -> toast("订阅拉到了但没解析出节点，不入列"));
+                    log("[导入] 订阅内容没解析出节点(长度" + bodyTitle[0].length() + ")"); return; }
+                String nm = bodyTitle[1].isEmpty() ? defaultName(text, got) : bodyTitle[1];
+                runOnUiThread(() -> onImportOk(text, bodyTitle[0], got, nm));
+            } catch (Exception e) {
+                log("[导入] 订阅拉取失败: " + e);
+                runOnUiThread(() -> { toast("订阅拉取失败，看日志"); status.setText("状态：[导入] 订阅拉取失败"); });
+            }
+        });
+    }
+    void onImportOk(String url, String raw, List<Server.SubNode> got, String name) {
+        Srv v = new Srv(); v.kind = "import"; v.name = name; v.url = url; v.raw = raw;
+        servers.add(v); activeSrv = servers.size() - 1; addingServer = false;
+        saveServers();
+        synchronized (subNodes) { subNodes.clear(); subNodes.addAll(got); }
+        renderServer(); renderServerBar(); collapsePairing();
+        runOnUiThread(() -> exitPane.setVisibility(View.GONE));
+        if (importInput != null) importInput.setText("");
+        log("[导入] 新导入组：" + name + "（共 " + servers.size() + " 组），解析 " + got.size() + " 个节点");
+        status.setText("状态：[导入] " + name + " 已导入 " + got.size() + " 个节点，点测速或一键连接");
+        toast("已导入 " + got.size() + " 个节点");
+    }
+    /** 拉订阅并取 profile-title 组名(机场订阅头, base64: 前缀解码)。 */
+    String[] httpGetWithTitle(String url) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        c.setConnectTimeout(15000); c.setReadTimeout(20000);
+        c.setRequestProperty("User-Agent", "LaobingHomeIP/" + APP_VERSION);
+        int code = c.getResponseCode();
+        if (code >= 400) throw new Exception("HTTP " + code);
+        String title = c.getHeaderField("profile-title");
+        if (title == null) title = "";
+        title = title.trim();
+        if (title.startsWith("base64:")) try {
+            title = new String(android.util.Base64.decode(title.substring(7), android.util.Base64.DEFAULT),
+                StandardCharsets.UTF_8).trim();
+        } catch (Exception ignored) { title = ""; }
+        return new String[]{readAll(c.getInputStream()), title};
+    }
+    /** v0.6.7 更新订阅(单组): 严格按存的链接重拉, 失败保留旧节点明说;
+     *  单节点导入组无订阅链接明说。保留组名/分组, 测速结果同名节点保留。 */
+    void updateSubscription(int idx, boolean announce) {
+        if (idx < 0 || idx >= servers.size()) { if (announce) toast("先配对或导入一组"); return; }
+        Srv v = servers.get(idx);
+        if (v.url == null || !v.url.startsWith("http")) {
+            if (announce) toast("这组是单节点链接导入的，没有订阅可更新");
+            log("[更新订阅] " + v.name + " 无订阅链接(单节点导入), 跳过"); return; }
+        if (serverConnected && v.name.equals(connectedSrvName)) {
+            if (announce) toast("正连着这组，先断开再更新"); return; }
+        pool.execute(() -> {
+            try {
+                String body;
+                try { body = httpGetWithTitle(v.url)[0]; }
+                catch (Exception e) {
+                    if (!"import".equals(v.kind)) body = httpGetInsecure(v.url); // 自家面板自签兜底
+                    else throw e;
+                }
+                List<Server.SubNode> got = Server.parseSubscription(body);
+                if (got.isEmpty()) throw new Exception("订阅内容没解析出节点");
+                int oldN = Server.parseSubscription(v.raw).size();
+                // 同名节点保留测速结果
+                java.util.Map<String, Server.SubNode> old = new java.util.HashMap<>();
+                synchronized (subNodes) { for (Server.SubNode n : subNodes) old.put(n.name, n); }
+                for (Server.SubNode n : got) { Server.SubNode o = old.get(n.name);
+                    if (o != null && idx == activeSrv) { n.latency = o.latency; n.latencyKind = o.latencyKind;
+                        n.handshakeMs = o.handshakeMs; n.tested = o.tested; n.delayErr = o.delayErr; n.handshakeErr = o.handshakeErr; } }
+                v.raw = body; saveServers();
+                log("[更新订阅] " + v.name + " 更新成功: " + oldN + " → " + got.size() + " 个节点");
+                runOnUiThread(() -> {
+                    if (idx == activeSrv) { synchronized (subNodes) { subNodes.clear(); subNodes.addAll(got); }
+                        renderServer(); }
+                    renderServerBar();
+                    if (announce) toast(v.name + " 已更新：" + oldN + " → " + got.size() + " 个节点");
+                });
+            } catch (Exception e) {
+                log("[更新订阅] " + v.name + " 更新失败，旧节点保留没动: " + e);
+                if (announce) runOnUiThread(() -> toast("更新失败，旧节点保留没动，看日志"));
+            }
+        });
+    }
+    void updateAllSubscriptions() {
+        int n = 0;
+        for (int i = 0; i < servers.size(); i++)
+            if (servers.get(i).url != null && servers.get(i).url.startsWith("http")) { updateSubscription(i, false); n++; }
+        toast(n == 0 ? "没有可更新的订阅" : "正在更新 " + n + " 组订阅…");
+        log("[更新订阅] 更新全部: " + n + " 组可更新");
     }
     void fetchSubscription() {
         if (autoBusy) cancelAuto("重新拉取节点, 取消一键连接");
@@ -1804,31 +1964,88 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
         return readAll(c.getInputStream());
     }
     // v0.4.7 测速口径与v2rayN的TCPing一致: TCP协议(VLESS/VMess/AnyTLS)测TCP连接
-    // 到服务器端口的RTT, 显示「延迟(到服务器)」; UDP协议(Hy2/TUIC)无TCP可测,
-    // 裸QUIC Initial服务器多静默丢弃测不准, 用delay API整圈并标注「延迟(整圈)」,
-    // 不许拿整圈数冒充到服务器延迟(旧版671ms vs电脑100多ms就是口径错位)。
-    // TCP节点另跑一次delay API只进日志作协议握手诊断(VLESS Reality超时定位用)。
-    long tcpLatency(Server.SubNode n) {
+    // 到服务器端口的RTT, 显示「延迟(到服务器)」。
+    // v0.6.5 UDP协议(Hy2直连/TUIC)同口径补到服务器延迟: 先QUIC版本协商探测
+    // (不支持版本Initial->服务器回VN, RTT即到服务器UDP延迟), 测不到再TCP端口
+    // 可达兜底(连上或被拒绝RST都算RTT, 标注「TCP兜底」), 再测不到才显未测到;
+    // delay API整圈只作「握手整圈」另标+一键排序门槛, 不再主显误导快慢
+    // (旧版Hy2只显整圈395ms vs TCP协议到服务器65ms, 看着像Hy2慢几倍)。
+    java.net.InetAddress resolveServerAddr(Server.SubNode n) {
         try {
-            java.net.InetAddress addr = null;
             android.net.Network phys = physicalNetwork();
             java.net.InetAddress[] addrs = phys != null ? phys.getAllByName(n.server)
                 : java.net.InetAddress.getAllByName(n.server);
-            for (java.net.InetAddress a : addrs) if (a instanceof java.net.Inet4Address) { addr = a; break; }
-            if (addr == null && addrs.length > 0) addr = addrs[0];
-            if (addr == null) return -1;
-            long best = -1;
-            for (int i = 0; i < 3; i++) {
-                long t0 = System.nanoTime();
-                try (java.net.Socket s = new java.net.Socket()) {
-                    if (phys != null) phys.bindSocket(s);
-                    s.connect(new java.net.InetSocketAddress(addr, n.port), 3000);
-                    long ms = (System.nanoTime() - t0) / 1000000;
+            for (java.net.InetAddress a : addrs) if (a instanceof java.net.Inet4Address) return a;
+            return addrs.length > 0 ? addrs[0] : null;
+        } catch (Exception e) { return null; }
+    }
+    long tcpLatency(Server.SubNode n) {
+        java.net.InetAddress addr = resolveServerAddr(n);
+        if (addr == null) return -1;
+        android.net.Network phys = physicalNetwork();
+        long best = -1;
+        for (int i = 0; i < 3; i++) {
+            long t0 = System.nanoTime();
+            try (java.net.Socket s = new java.net.Socket()) {
+                if (phys != null) phys.bindSocket(s);
+                s.connect(new java.net.InetSocketAddress(addr, n.port), 3000);
+                long ms = (System.nanoTime() - t0) / 1000000;
+                if (best < 0 || ms < best) best = ms;
+            } catch (Exception ignored) {}
+        }
+        return best;
+    }
+    /** v0.6.5 UDP协议到服务器延迟: QUIC VN探测优先, TCP可达兜底, ICMP拒绝垫底。
+     *  kindOut[0]写口径标注(到服务器/到服务器·TCP兜底/到服务器·UDP拒绝)。 */
+    long udpServerLatency(Server.SubNode n, boolean auto, String[] kindOut) {
+        java.net.InetAddress addr = resolveServerAddr(n);
+        if (addr == null) { kindOut[0] = "到服务器"; return -1; }
+        android.net.Network phys = physicalNetwork();
+        long icmpRtt = -1;
+        // 1) QUIC版本协商探测(2次取最小, 首通后再探一次取小防抖动虚高)
+        long best = -1;
+        for (int i = 0; i < 2; i++) {
+            long t0 = System.nanoTime();
+            try (java.net.DatagramSocket s = new java.net.DatagramSocket()) {
+                if (phys != null) phys.bindSocket(s); // 绑物理网络, 不进旧TUN测假数
+                s.connect(addr, n.port);
+                s.setSoTimeout(auto ? 900 : 1200);
+                byte[] pkt = Server.quicVnProbePacket(new java.util.Random());
+                t0 = System.nanoTime();
+                s.send(new java.net.DatagramPacket(pkt, pkt.length));
+                byte[] buf = new byte[2048];
+                java.net.DatagramPacket resp = new java.net.DatagramPacket(buf, buf.length);
+                s.receive(resp);
+                long ms = (System.nanoTime() - t0) / 1000000;
+                if (Server.isQuicVersionNegotiation(buf, resp.getLength())) {
                     if (best < 0 || ms < best) best = ms;
-                } catch (Exception ignored) {}
-            }
-            return best;
-        } catch (Exception e) { return -1; }
+                } else log("[服务器配对] " + n.name + " QUIC探测收到非VN回包("
+                        + resp.getLength() + "字节), 不计到服务器延迟");
+            } catch (java.net.PortUnreachableException e) {
+                // ICMP端口不可达: 主机可达但UDP端口拒绝, RTT垫底备用并标注
+                long ms = (System.nanoTime() - t0) / 1000000;
+                if (icmpRtt < 0 || ms < icmpRtt) icmpRtt = ms;
+            } catch (Exception ignored) {}
+        }
+        if (best >= 0) { kindOut[0] = "到服务器"; return best; }
+        // 2) TCP端口可达兜底: 同主机同端口号, 连上或RST拒绝都是到服务器RTT
+        long tcpBest = -1;
+        for (int i = 0; i < 2; i++) {
+            long t0 = System.nanoTime();
+            try (java.net.Socket s = new java.net.Socket()) {
+                if (phys != null) phys.bindSocket(s);
+                s.connect(new java.net.InetSocketAddress(addr, n.port), auto ? 1000 : 1500);
+                long ms = (System.nanoTime() - t0) / 1000000;
+                if (tcpBest < 0 || ms < tcpBest) tcpBest = ms;
+            } catch (java.net.ConnectException e) { // RST拒绝=主机可达, RTT有效
+                long ms = (System.nanoTime() - t0) / 1000000;
+                if (tcpBest < 0 || ms < tcpBest) tcpBest = ms;
+            } catch (Exception ignored) {} // 超时/不可达不计
+        }
+        if (tcpBest >= 0) { kindOut[0] = "到服务器·TCP兜底"; return tcpBest; }
+        if (icmpRtt >= 0) { kindOut[0] = "到服务器·UDP拒绝"; return icmpRtt; }
+        kindOut[0] = "到服务器";
+        return -1;
     }
     // delay API: 成功返回ms, 失败返回-1并把错误体写进errOut(旧版错误体被吞, VLESS超时无从定位)
     long delayApi(Server.SubNode n, int timeoutMs, String[] errOut) {
@@ -1854,17 +2071,61 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
         if (subNodes.isEmpty()) { toast("先粘贴订阅链接，点「拉取节点」"); return; }
         if (serverConnected || serverCurrent != null) { log("[服务器配对] 已连接/连接中, 跳过测速(断开后再测)"); toast("已连接中，先断开再测速"); return; }
         serverTesting = true;
-        status.setText("状态：[服务器配对] 测速中（延迟=到服务器，UDP为整圈）…");
+        status.setText("状态：[服务器配对] 测速中（延迟=到服务器，握手整圈另标）…");
         final List<Server.SubNode> snap = new ArrayList<>(subNodes);
         pool.execute(() -> {
-            try { if (runServerProbe(snap, false, 0))
-                runOnUiThread(() -> status.setText("状态：[服务器配对] 测速完成，点一键连接或点节点连接")); }
+            try { if (runServerProbe(snap, false, 0)) {
+                synchronized (subNodes) { Server.sortByLatency(subNodes); } // v0.6.7 测完自动排序
+                renderServer();
+                runOnUiThread(() -> status.setText("状态：测速完成已按延时排序，点一键连接或点节点连接")); } }
             finally { serverTesting = false; }
         });
     }
-    // v0.4.9 测速核心抽出复用: 手动测速与一键连接同一套(TCP到服务器延迟+握手整圈, UDP整圈)。
+    // v0.4.9 测速核心抽出复用: 手动测速与一键连接同一套(五协议到服务器延迟+握手整圈, v0.6.5 UDP补到服务器)。
     // auto=true时超时收紧(UDP整圈6秒重试一次/TCP握手5秒, 晚高峰UDP被限不空等20秒/台),
     // 且可被cancelAuto打断(gen对不上即停, 当前台不落判死结果)。返回测速内核是否跑完。
+    boolean probeOne(Server.SubNode n, boolean auto, int gen, int udpTimeout, int hsTimeout) {
+            if (n.isUdp()) { // UDP协议(Hy2直连/TUIC): 到服务器延迟主显同口径, 整圈另标
+                // v0.6.5 先测到服务器(QUIC VN探测/TCP兜底), 再delay API整圈作握手门槛
+                String[] kind = {"到服务器"};
+                long toSrv = udpServerLatency(n, auto, kind);
+                if (auto && (gen != autoGen || !autoBusy)) return false;
+                n.latency = toSrv; n.latencyKind = kind[0];
+                n.delayErr = toSrv >= 0 ? "" : "到服务器未测到(QUIC/TCP探测均无响应)";
+                log("[服务器配对] " + n.name + " 延迟(" + kind[0] + ") "
+                    + (toSrv >= 0 ? toSrv + "ms" : "未测到"));
+                renderServer();
+                String[] err = {""};
+                long hs = delayApi(n, udpTimeout, err);
+                if (hs < 0 && !(auto && (gen != autoGen || !autoBusy))) {
+                    log("[服务器配对] " + n.name + " 整圈测速首次失败(" + err[0] + "), 重试一次");
+                    hs = delayApi(n, udpTimeout, err); }
+                if (auto && (gen != autoGen || !autoBusy)) return false; // 取消不落判死
+                n.handshakeMs = hs; n.tested = true;
+                n.handshakeErr = hs >= 0 ? "" : "整圈不通(已重试): " + err[0]
+                    + (toSrv >= 0 ? "；到服务器通但协议握手不通(疑UDP被限)" : "；到服务器也未测到");
+                log("[服务器配对] " + n.name + " 握手整圈(经出口到谷歌) "
+                    + (hs >= 0 ? hs + "ms" : "不通 " + err[0]));
+            } else { // TCP协议: TCP连接RTT到服务器, 与v2rayN的TCPing同口径
+                n.latencyKind = "到服务器";
+                long lat = tcpLatency(n);
+                if (auto && (gen != autoGen || !autoBusy)) return false;
+                n.latency = lat; n.delayErr = lat >= 0 ? "" : "TCP连不上服务器端口";
+                log("[服务器配对] " + n.name + " 延迟(到服务器, TCP连接实测) "
+                    + (lat >= 0 ? lat + "ms" : n.delayErr));
+                // v0.4.9 协议握手整圈落字段: 一键连接的通断门槛+排序键(旧版只进日志)
+                String[] err = {""};
+                long hs = delayApi(n, hsTimeout, err);
+                if (auto && (gen != autoGen || !autoBusy)) return false;
+                n.handshakeMs = hs; n.tested = true;
+                n.handshakeErr = hs >= 0 ? "" : "握手整圈失败: " + err[0]
+                    + (lat < 0 ? "；TCP也连不上服务器端口" : "；TCP到服务器通但协议握手不通");
+                log("[服务器配对] " + n.name + " 协议握手整圈"
+                    + (auto ? "" : "诊断") + ": " + (hs >= 0 ? hs + "ms" : "失败 " + err[0]));
+            }
+            renderServer();
+        return true;
+    }
     boolean runServerProbe(List<Server.SubNode> snap, boolean auto, int gen) {
         for (Server.SubNode n : snap) { n.tested = false; n.handshakeMs = -1; n.handshakeErr = "";
             n.latency = -1; n.delayErr = ""; } // 重测先清旧判死, 不许拿上轮结果标灰
@@ -1903,44 +2164,27 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
                 Thread.sleep(400);
             }
             if (!up) { log("[服务器配对] 测速内核没起来"); runOnUiThread(() -> status.setText("状态：[服务器配对] 测速内核没起来")); return false; }
-            int udpTimeout = auto ? 6000 : 10000, hsTimeout = auto ? 5000 : 6000, idx = 0;
+            int udpTimeout = auto ? 6000 : 10000, hsTimeout = auto ? 5000 : 6000;
+            // v0.6.7 并发测速(限8, 与Windows同口径): 导入几百节点逐个测太慢,
+            // 通一个回填一个(renderServer), 进度计数实时走
+            java.util.concurrent.ExecutorService probePool =
+                java.util.concurrent.Executors.newFixedThreadPool(8);
+            java.util.concurrent.atomic.AtomicInteger doneCnt = new java.util.concurrent.atomic.AtomicInteger();
+            java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean();
+            java.util.List<java.util.concurrent.Future<?>> futs = new ArrayList<>();
             for (Server.SubNode n : snap) {
-                idx++;
-                if (auto && (gen != autoGen || !autoBusy)) { log("[一键连接] 测速已取消, 停在第 " + idx + "/" + snap.size() + " 个"); return false; }
-                if (auto) { final int fi = idx;
-                    runOnUiThread(() -> status.setText("状态：[一键连接] 测速中 " + fi + "/" + snap.size() + " " + n.name + " …")); }
-                if (n.isUdp()) { // UDP协议: delay API整圈, 标注口径
-                    n.latencyKind = "整圈";
-                    String[] err = {""};
-                    long lat = delayApi(n, udpTimeout, err);
-                    if (lat < 0 && !(auto && (gen != autoGen || !autoBusy))) {
-                        log("[服务器配对] " + n.name + " 整圈测速首次失败(" + err[0] + "), 重试一次");
-                        lat = delayApi(n, udpTimeout, err); }
-                    if (auto && (gen != autoGen || !autoBusy)) return false; // 取消不落判死
-                    n.latency = lat; n.handshakeMs = lat; n.tested = true;
-                    n.delayErr = lat >= 0 ? "" : "超时/不通(已重试)";
-                    n.handshakeErr = lat >= 0 ? "" : "整圈不通(已重试): " + err[0];
-                    log("[服务器配对] " + n.name + " 延迟(整圈, 经出口到谷歌) "
-                        + (lat >= 0 ? lat + "ms" : n.delayErr + " " + err[0]));
-                } else { // TCP协议: TCP连接RTT到服务器, 与v2rayN的TCPing同口径
-                    n.latencyKind = "到服务器";
-                    long lat = tcpLatency(n);
-                    if (auto && (gen != autoGen || !autoBusy)) return false;
-                    n.latency = lat; n.delayErr = lat >= 0 ? "" : "TCP连不上服务器端口";
-                    log("[服务器配对] " + n.name + " 延迟(到服务器, TCP连接实测) "
-                        + (lat >= 0 ? lat + "ms" : n.delayErr));
-                    // v0.4.9 协议握手整圈落字段: 一键连接的通断门槛+排序键(旧版只进日志)
-                    String[] err = {""};
-                    long hs = delayApi(n, hsTimeout, err);
-                    if (auto && (gen != autoGen || !autoBusy)) return false;
-                    n.handshakeMs = hs; n.tested = true;
-                    n.handshakeErr = hs >= 0 ? "" : "握手整圈失败: " + err[0]
-                        + (lat < 0 ? "；TCP也连不上服务器端口" : "；TCP到服务器通但协议握手不通");
-                    log("[服务器配对] " + n.name + " 协议握手整圈"
-                        + (auto ? "" : "诊断") + ": " + (hs >= 0 ? hs + "ms" : "失败 " + err[0]));
-                }
-                renderServer();
+                futs.add(probePool.submit(() -> {
+                    if (auto && (gen != autoGen || !autoBusy)) { cancelled.set(true); return; }
+                    if (!probeOne(n, auto, gen, udpTimeout, hsTimeout)) { cancelled.set(true); return; }
+                    int d = doneCnt.incrementAndGet();
+                    renderServer();
+                    runOnUiThread(() -> status.setText("状态：测速中 " + d + "/" + snap.size()
+                        + "（延迟=到服务器，握手整圈另标）…"));
+                }));
             }
+            probePool.shutdown();
+            for (java.util.concurrent.Future<?> f : futs) f.get();
+            if (cancelled.get()) { log("[一键连接] 测速已取消"); return false; }
             return true;
         } catch (Exception e) { log("[服务器配对] 测速异常: " + e); return false; }
         finally {
@@ -1997,7 +2241,7 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
         }
         Srv a = activeServer();
         log("[一键连接] 开始: 服务器 " + (a != null ? a.name : "")
-            + ", 自动测 " + subNodes.size() + " 个协议（TCP测到服务器延迟+握手整圈, UDP测整圈）"
+            + ", 自动测 " + subNodes.size() + " 个协议（五协议都测到服务器延迟+握手整圈）"
             + ", 选握手通且整圈最快的连, 连不上自动换下一个");
         status.setText("状态：[一键连接] 测速选最快中…");
         updateAutoBtn();
@@ -2019,9 +2263,7 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
             for (Server.SubNode n : snap) {
                 if (res.length() > 0) res.append("；");
                 res.append(n.name).append("(").append(n.proto).append(") ");
-                if (n.isUdp()) res.append(n.handshakeMs >= 0 ? "整圈 " + n.handshakeMs + "ms ✓"
-                    : "整圈不通 ✗ " + Server.failReason(n));
-                else res.append("到服务器 ").append(n.latency >= 0 ? n.latency + "ms" : "不通")
+                res.append(n.latencyKind).append(" ").append(n.latency >= 0 ? n.latency + "ms" : "未测到")
                     .append(", 握手整圈 ").append(n.handshakeMs >= 0 ? n.handshakeMs + "ms ✓"
                     : "不通 ✗ " + Server.failReason(n));
             }
@@ -2050,7 +2292,7 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
         log("[一键连接] " + (autoIdx == 0 ? "选最快的先连" : "上一个失败, 换下一个")
             + ": 第 " + (autoIdx + 1) + "/" + autoQueue.size() + " 个 " + n.name + "（" + n.proto
             + ", 握手整圈 " + n.handshakeMs + "ms"
-            + (n.isUdp() ? "" : ", 到服务器 " + n.latency + "ms") + "）");
+            + ", " + n.latencyKind + " " + (n.latency >= 0 ? n.latency + "ms" : "未测到") + "）");
         status.setText("状态：[一键连接] 连接中 " + n.name + "（第 " + (autoIdx + 1)
             + "/" + autoQueue.size() + " 个）…");
         launchServer(n);
@@ -2119,9 +2361,16 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
             String exclude = "8.8.8.8,1.1.1.1" + (serverIp != null ? "," + serverIp : "");
             log("[服务器配对] 发起连接 " + n.name + " (" + n.proto + " " + n.server + ":" + n.port
                 + (serverIp != null && !serverIp.equals(n.server) ? " -> " + serverIp : "") + ") gen=" + gen);
+            boolean chinaDirect = ChinaDirect.enabled(this); // v0.6.5 国内直连开关
+            log("[国内直连] " + (chinaDirect
+                    ? "开（GEOSITE,cn + GEOIP,CN 直连, 其余走家宽）" : "关（全部走家宽）"));
+            if (n.directExit()) { // v0.6.5 直出协议连接前明说, 不让用户误以为家宽出口
+                log("[服务器配对] 🔴 " + n.name + " 是直连协议: 出口是服务器IP（机房IP），不是家宽住宅IP");
+                runOnUiThread(() -> toast("🔴 出口是服务器IP，不是家宽"));
+            }
             Intent svc = new Intent(this, ServerVpnService.class);
             svc.setAction(ServerVpnService.ACTION_START);
-            svc.putExtra("config", Server.connectConfig(n, serverIp));
+            svc.putExtra("config", Server.connectConfig(n, serverIp, chinaDirect));
             svc.putExtra("excludeIps", exclude);
             svc.putExtra("name", n.name); svc.putExtra("gen", gen);
             svc.putExtra("proto", n.proto);
@@ -2306,6 +2555,9 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
         return body;
     }
     void refreshExitPane() { // 配对成功后调用：显示出口区并拉取
+        Srv av = activeServer();
+        if (av != null && "import".equals(av.kind)) {
+            runOnUiThread(() -> { if (exitPane != null) exitPane.setVisibility(View.GONE); }); return; }
         String[] bt = panelBaseToken();
         if (bt == null || subNodes.isEmpty()) {
             runOnUiThread(() -> { if (exitPane != null) exitPane.setVisibility(View.GONE); });

@@ -137,8 +137,8 @@ cp ../app/src/main/jniLibs/arm64-v8a/libusque.so lib/arm64-v8a/
 zip -q -r unsigned.apk classes*.dex lib assets && cd ..
 $BT/zipalign -f 4 build2/unsigned.apk build2/aligned.apk
 $BT/apksigner sign --ks debug.keystore --ks-pass pass:laobing123 --key-pass pass:laobing123 \
-  --out laobing-homeip-v0.6.4.apk build2/aligned.apk
-$BT/apksigner verify laobing-homeip-v0.6.4.apk && echo "SIGN OK"
-$BT/aapt2 dump badging laobing-homeip-v0.6.4.apk | head -5
-unzip -l laobing-homeip-v0.6.4.apk | head -30
-ls -lh laobing-homeip-v0.6.4.apk
+  --out laobing-homeip-v0.6.7.apk build2/aligned.apk
+$BT/apksigner verify laobing-homeip-v0.6.7.apk && echo "SIGN OK"
+$BT/aapt2 dump badging laobing-homeip-v0.6.7.apk | head -5
+unzip -l laobing-homeip-v0.6.7.apk | head -30
+ls -lh laobing-homeip-v0.6.7.apk

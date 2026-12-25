@@ -40,6 +40,7 @@ public class OvpnService extends VpnService {
     volatile Client activeClient; volatile Thread activeThread; volatile int activeGen = -1;
     volatile String excludeIp = null; // v0.3.0 WARP端点IP
     volatile java.util.List<Long> excludeIps = new ArrayList<>(); // v0.3.2 全部候选端点/32排除, TUN已起时WARP的WG UDP不被吞(connection refused教训)
+    volatile boolean chinaDirect = true; // v0.6.5 国内直连(IP层路由排除CN段), 界面开关经intent传入
 
     void blog(int gen, String m) {
         Log.i(TAG, "[gen=" + gen + "] " + m);
@@ -105,6 +106,16 @@ public class OvpnService extends VpnService {
         @Override public boolean tun_builder_set_session_name(String n) { session = n; return true; }
         @Override public boolean tun_builder_set_allow_family(int af, boolean allow) { return true; }
         @Override public int tun_builder_establish() {
+            // v0.6.5 国内直连先试带CN路由排除建TUN; 失败(低版本补集路由过多/
+            // OEM限制等)降级全隧道重试并明说, 不假装分流生效, 也不让连接直接死
+            if (chinaDirect) {
+                int fd = buildTun(true);
+                if (fd >= 0) return fd;
+                blog("[国内直连] ⚠ 带CN路由排除建TUN失败, 降级全隧道(国内也走家宽)重试");
+            } else blog("[国内直连] 关: 全隧道, 国内也走家宽出口");
+            return buildTun(false);
+        }
+        int buildTun(boolean withCn) {
             try {
                 Builder b = new Builder();
                 b.setSession(session).setMtu(mtu > 0 && mtu <= 1400 ? mtu : 1400).setBlocking(false);
@@ -114,14 +125,33 @@ public class OvpnService extends VpnService {
                 // Add Routes为空, VPN标志不出/流量不走隧道)。本App恒为全隧道, 不再依赖回调:
                 // 无条件加0.0.0.0/0拆分路由, 排除全部WARP候选端点/32(usque/mihomo子进程
                 // 同UID流量到端点走物理网防回环reset; 本App不排除, 出口/保活探活仍走隧道)。
-                {
+                // v0.6.5 withCn时再排除全部CN网段(IP层国内直连, 见ChinaDirect说明:
+                // 免费模式OpenVPN直占TUN, 域名级GEOSITE分流做不到, DNS仍经隧道)
+                if (withCn) {
+                    blog(ChinaDirect.addRoutesChinaDirect(b, OvpnService.this, excludeIps));
+                    blog("[国内直连] 免费模式按IP分流: 国内IP直走本地网络, 域名解析仍走隧道"
+                            + "(解析到境外CDN IP的国内站仍走家宽); IPv6仍全走隧道");
+                } else {
                     int[] cnt = {0};
                     if (!excludeIps.isEmpty()) addRoutesExcluding(b, 0L, 0, excludeIps, cnt);
                     else { b.addRoute("0.0.0.0", 0); cnt[0] = 1; }
                     blog("TUN默认路由已加: 拆分路由 " + cnt[0] + " 条, 排除WARP端点 " + excludeIps.size() + " 个/32");
                 }
                 if (rerouteV6) b.addRoute("::", 0);
-                for (String[] r : routes) { try { b.addRoute(r[0], Integer.parseInt(r[1])); } catch (Exception ignored) {} }
+                // 服务器推送路由: def1的/1对与我们自加默认路由重复且会盖掉端点/CN排除, 跳过;
+                // withCn时落在CN段内的推送路由也跳过(更具体路由会把国内流量拽回隧道)
+                int skipped = 0;
+                List<long[]> cn = withCn ? ChinaDirect.cnRoutes(OvpnService.this) : null;
+                for (String[] r : routes) {
+                    try {
+                        int prefix = Integer.parseInt(r[1]);
+                        long ip = ipToLong(r[0]);
+                        if (prefix == 1 && (ip == 0L || ip == 0x80000000L)) { skipped++; continue; }
+                        if (cn != null && ChinaDirect.overlapsCn(cn, ip, prefix)) { skipped++; continue; }
+                        b.addRoute(r[0], prefix);
+                    } catch (Exception ignored) {}
+                }
+                if (skipped > 0) blog("服务器推送路由跳过 " + skipped + " 条(def1重复/CN段内, 防盖掉排除)");
                 for (String d : dns) { try { b.addDnsServer(d); } catch (Exception ignored) {} }
                 // v0.3.5 推送DNS(10.233.254.254)无路由时解析全灭, 恒加公共DNS兜底
                 try { b.addDnsServer("8.8.8.8"); } catch (Exception ignored) {}
@@ -160,6 +190,8 @@ public class OvpnService extends VpnService {
         if (exList != null) for (String ip : exList.split(",")) if (!ip.trim().isEmpty())
             try { excludeIps.add(ipToLong(ip.trim())); } catch (Exception ignored) {}
         if (excludeIps.isEmpty() && excludeIp != null) excludeIps.add(ipToLong(excludeIp));
+        chinaDirect = intent != null && intent.hasExtra("chinaDirect")
+                ? intent.getBooleanExtra("chinaDirect", true) : ChinaDirect.enabled(this); // v0.6.5
         String config = intent != null ? intent.getStringExtra("config") : null;
         if (config == null) { Log.i(TAG, "无 config，忽略"); return START_NOT_STICKY; }
         final int gen = intent.getIntExtra("gen", 0);

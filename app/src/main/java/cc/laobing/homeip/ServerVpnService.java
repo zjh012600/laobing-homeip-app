@@ -87,6 +87,17 @@ public class ServerVpnService extends VpnService {
             int fd = tunFd.getFd();
             blog(gen, "TUN已建 fd=" + fd + " 拆分路由" + cnt[0] + "条 排除" + exclude.size() + "个/32(服务器+DNS防回环)");
             File dir = new File(getFilesDir(), "server"); dir.mkdirs();
+            // v0.6.5 国内直连: 配置带GEOSITE/GEOIP规则时先落盘随包规则库;
+            // 落盘失败剥规则降级全代理并明说, 不让内核缺库起不来, 也不假装分流生效
+            if (config != null && config.contains("GEOSITE")) {
+                String geoErr = ChinaDirect.ensureGeoFiles(this, dir);
+                if (geoErr == null) blog(gen, "[国内直连] 开: GEOSITE,cn + GEOIP,CN 直连, 其余走家宽"
+                        + "（规则库随包落盘, 168小时自更新）");
+                else {
+                    config = ChinaDirect.stripGeoRules(config);
+                    blog(gen, "[国内直连] ⚠ " + geoErr + ", 本次剥掉分流规则降级全代理");
+                }
+            } else blog(gen, "[国内直连] 关: 全部走家宽出口（MATCH,PROXY）");
             File cfg = new File(dir, "config.yaml");
             String cfgErr = Server.validateConfig(config);
             blog(gen, "[服务器配对] 配置自检" + (cfgErr == null ? "通过" : "警告: " + cfgErr)
@@ -107,7 +118,7 @@ public class ServerVpnService extends VpnService {
                         if (t.contains("Start TUN listening error")) kernelError = t;
                         // v0.4.7 过滤match刷屏([TCP]/[UDP]每秒多条), 只留warning/error/fatal与启动关键行
                         if (t.isEmpty()) continue;
-                        if (t.contains("match Match") && t.contains("level=info")) continue;
+                        if (t.contains(" match ") && t.contains("level=info")) continue; // v0.6.5 含GEOSITE/GEOIP命中刷屏
                         if (Warp.kernelNoise(t)) continue; // v0.5.7 broken pipe/Martian等噪音过滤
                         blog(gen, "内核 " + (t.length() > 220 ? t.substring(0, 220) : t));
                     }

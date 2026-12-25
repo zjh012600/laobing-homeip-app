@@ -11,7 +11,7 @@ import java.util.*;
  * 生成 Mihomo 配置。内核复用已内嵌的 libmihomo.so(与WARP前置同一内核):
  * 测速用无TUN实例+external-controller delay API实测协议延迟;
  * 连接用TUN实例, VpnService的TUN fd经config tun.file-descriptor传给子进程。
- * 桌面已验(自有服务器订阅): 解析5节点, VLESS出口为KR住宅IP,
+ * 桌面已验(春川claude-relay订阅): 解析5节点, VLESS出口175.192.186.64(KR住宅),
  * Hy2直连出口为服务器IP(设计如此)。
  */
 class Server {
@@ -19,18 +19,38 @@ class Server {
         String name, proto, server; int port;
         String yamlBlock; // mihomo proxies 下一条的完整YAML(不含首行"- ")
         long latency = -1; String delayErr = "";
-        String latencyKind = "到服务器"; // v0.4.7 口径: TCP协议=TCP连接实测(到服务器), UDP协议=delay API整圈, 标注不许假数
+        // v0.6.5 口径统一: latency恒为「到服务器」延迟(五协议同口径主显),
+        // TCP协议=TCP连接RTT; UDP协议(Hy2/TUIC)=QUIC版本协商探测RTT,
+        // 测不到时TCP端口可达兜底(latencyKind标「到服务器·TCP兜底」)。
+        // delay API整圈只进handshakeMs另标, 不再冒充主显延迟误导快慢。
+        String latencyKind = "到服务器";
         // v0.4.9 一键连接: 握手整圈(delay API)落字段, TCP/UDP同口径可比;
         // tested=本轮测速已出结果, 握手不通标灰「当前网络不通」仍可手动点
         long handshakeMs = -1; String handshakeErr = ""; boolean tested = false;
         boolean isUdp() { String p = proto == null ? "" : proto.toLowerCase(Locale.US);
             return p.contains("hysteria") || p.contains("hy2") || p.contains("tuic"); }
         boolean unreachable() { return tested && handshakeMs < 0; }
+        /** v0.6.5 直出判定: 面板节点名 云上老兵-{协议}-{直连极速|家宽}
+         *  (Hy2默认直连=出口服务器机房IP, 其余默认家宽, 面板可逐协议切换,
+         *  切换后名字跟着变)。名字带「直连」=直出, 带「家宽」=家宽;
+         *  无标记(外来订阅)时 Hy2 按面板默认判直出, 其余不判。 */
+        boolean directExit() {
+            String nm = name == null ? "" : name;
+            if (nm.contains("直连")) return true;
+            if (nm.contains("家宽")) return false;
+            // v0.6.7 导入机场节点无标记不判直出(机场Hy2出口多为落地IP, 标红误导);
+            // 只有自家面板命名(云上老兵-*)无标记时才按默认判
+            if (!nm.startsWith("云上老兵")) return false;
+            String p = proto == null ? "" : proto.toLowerCase(Locale.US);
+            return p.contains("hysteria") || p.contains("hy2");
+        }
         String label() {
-            String lat = latency >= 0 ? latency + "ms" : (delayErr.isEmpty() ? "未测" : "不通(" + delayErr + ")");
+            String lat = latency >= 0 ? latency + "ms" : (delayErr.isEmpty() ? "未测" : "未测到");
+            // v0.6.5 主显到服务器延迟(同口径), 整圈另标; UDP不再只显整圈显得慢
             String hs = !tested ? "" : handshakeMs < 0 ? " · 握手不通"
-                : isUdp() ? "" : " · 握手整圈 " + handshakeMs + "ms"; // UDP延迟本身就是整圈, 不重复标
-            return name + "\n" + proto + " · " + server + ":" + port + " · 延迟(" + latencyKind + ") " + lat + hs;
+                : " · 握手整圈 " + handshakeMs + "ms";
+            return name + "\n" + proto + " · " + server + ":" + port + " · 延迟(" + latencyKind + ") " + lat + hs
+                + (directExit() ? "\n🔴 出口是服务器IP，不是家宽（直连极速，机房IP）" : "");
         }
     }
 
@@ -48,6 +68,47 @@ class Server {
         });
         return out;
     }
+    /** v0.6.7 按延时排序(与Windows同口径): 握手通按到服务器延时升序,
+     *  未测中间, 不通沉底; 稳定排序保原序。 */
+    static void sortByLatency(List<SubNode> nodes) {
+        nodes.sort((a, b) -> {
+            int ra = a.handshakeMs >= 0 ? 0 : a.tested ? 2 : 1;
+            int rb = b.handshakeMs >= 0 ? 0 : b.tested ? 2 : 1;
+            if (ra != rb) return Integer.compare(ra, rb);
+            long la = a.latency >= 0 ? a.latency : Long.MAX_VALUE;
+            long lb = b.latency >= 0 ? b.latency : Long.MAX_VALUE;
+            if (la != lb) return Long.compare(la, lb);
+            long ha = a.handshakeMs >= 0 ? a.handshakeMs : Long.MAX_VALUE;
+            long hb = b.handshakeMs >= 0 ? b.handshakeMs : Long.MAX_VALUE;
+            return Long.compare(ha, hb);
+        });
+    }
+    /** v0.6.5 QUIC版本协商探测包: Initial长包头+不支持的版本(0x12345678)+
+     *  填充到1200字节(RFC9000: 客户端Initial须>=1200, 服务器对不支持版本
+     *  应回Version Negotiation)。回包RTT=到服务器UDP延迟, 与TCP协议的
+     *  TCP连接RTT同口径。裸Initial(支持版本)服务器多静默丢弃, 故用VN探测。
+     *  服务器栈不回VN时调用方走TCP端口可达兜底并标注口径, 不假装测到。 */
+    static byte[] quicVnProbePacket(java.util.Random rnd) {
+        byte[] pkt = new byte[1200];
+        pkt[0] = (byte) 0xC0; // 长包头+固定位+Initial类型
+        pkt[1] = 0x12; pkt[2] = 0x34; pkt[3] = 0x56; pkt[4] = 0x78; // 不支持的版本
+        pkt[5] = 8; // DCID长度
+        for (int i = 0; i < 8; i++) pkt[6 + i] = (byte) rnd.nextInt(256);
+        pkt[14] = 8; // SCID长度
+        for (int i = 0; i < 8; i++) pkt[15 + i] = (byte) rnd.nextInt(256);
+        pkt[23] = 0; // Token长度(varint)=0
+        int payloadLen = 1200 - 26; // Length字段之后: 包号1字节+填充
+        pkt[24] = (byte) (0x40 | (payloadLen >> 8)); // Length varint(2字节编码)
+        pkt[25] = (byte) (payloadLen & 0xFF);
+        pkt[26] = 0; // 包号
+        return pkt; // 其余零填充
+    }
+    /** 是否QUIC Version Negotiation回包: 长包头+版本字段为0。 */
+    static boolean isQuicVersionNegotiation(byte[] buf, int len) {
+        return buf != null && len >= 7 && (buf[0] & 0x80) != 0
+                && buf[1] == 0 && buf[2] == 0 && buf[3] == 0 && buf[4] == 0;
+    }
+
     /** v0.4.9 测速不通的人话原因(日志/全失败汇总用)。 */
     static String failReason(SubNode n) {
         if (n.handshakeErr != null && !n.handshakeErr.isEmpty()) return n.handshakeErr;
@@ -77,7 +138,7 @@ class Server {
         List<SubNode> out = new ArrayList<>();
         if (text == null) return out;
         String t = text.trim();
-        if (t.contains("proxies:")) { out.addAll(parseClash(t)); if (!out.isEmpty()) return out; }
+        if (t.contains("proxies:")) { out.addAll(parseClash(t)); if (!out.isEmpty()) return dedupeNames(out); }
         String body = t;
         if (!t.contains("://")) { // base64订阅
             try { body = new String(Base64.decode(t.replaceAll("\\s", ""), Base64.DEFAULT), StandardCharsets.UTF_8); }
@@ -89,7 +150,20 @@ class Server {
             SubNode n = parseLink(line);
             if (n != null) out.add(n);
         }
-        return out;
+        return dedupeNames(out);
+    }
+    /** v0.6.7 机场订阅常有重名节点, mihomo重名会让delay API串台: 重名加序号,
+     *  yamlBlock里的name行同步改。 */
+    static List<SubNode> dedupeNames(List<SubNode> in) {
+        java.util.Map<String,Integer> seen = new HashMap<>();
+        for (SubNode n : in) {
+            String base = n.name == null || n.name.isEmpty() ? n.proto : n.name;
+            int c = seen.getOrDefault(base, 0) + 1; seen.put(base, c);
+            if (c > 1) { String nn = base + " #" + c;
+                if (n.yamlBlock != null) n.yamlBlock = n.yamlBlock.replaceFirst("(?m)^name:.*$", "name: " + q(nn));
+                n.name = nn; }
+        }
+        return in;
     }
 
     static SubNode parseLink(String link) {
@@ -124,6 +198,9 @@ class Server {
                 int qm = rest.indexOf('?');
                 String authority = qm > 0 ? rest.substring(0, qm) : rest;
                 Map<String, String> p = query(qm > 0 ? rest.substring(qm + 1) : "");
+                if (scheme.equals("ss") && !authority.contains("@")) { // 旧式 ss://base64(method:pass@host:port)
+                    try { String d = new String(Base64.decode(authority, Base64.DEFAULT), StandardCharsets.UTF_8);
+                        if (d.contains("@")) authority = d; } catch (Exception ignored) {} }
                 int at = authority.lastIndexOf('@');
                 String userinfo = at > 0 ? authority.substring(0, at) : "";
                 String hostport = at > 0 ? authority.substring(at + 1) : authority;
@@ -200,6 +277,65 @@ class Server {
                         if (insecure) y.append("\nskip-cert-verify: true");
                         break;
                     }
+                    case "trojan": {
+                        n.proto = "Trojan"; if (name.isEmpty()) name = "Trojan";
+                        y.append("name: ").append(q(name)).append("\ntype: trojan\nserver: ").append(q(n.server))
+                         .append("\nport: ").append(n.port).append("\npassword: ").append(q(dec(userinfo)))
+                         .append("\nudp: true");
+                        String tsni = !sni.isEmpty() ? sni : p.getOrDefault("peer", "");
+                        if (!tsni.isEmpty()) y.append("\nsni: ").append(q(tsni));
+                        if (insecure) y.append("\nskip-cert-verify: true");
+                        String tt = p.getOrDefault("type", "tcp");
+                        if (tt.equals("ws")) { y.append("\nnetwork: ws\nws-opts:\n  path: ").append(q(p.getOrDefault("path", "/")));
+                            if (!p.getOrDefault("host", "").isEmpty()) y.append("\n  headers:\n    Host: ").append(q(p.get("host"))); }
+                        if (tt.equals("grpc") && !p.getOrDefault("serviceName", "").isEmpty())
+                            y.append("\nnetwork: grpc\ngrpc-opts:\n  grpc-service-name: ").append(q(p.get("serviceName")));
+                        break;
+                    }
+                    case "ss": {
+                        n.proto = "Shadowsocks"; if (name.isEmpty()) name = "Shadowsocks";
+                        String ui = dec(userinfo), method = "", pass = "";
+                        if (ui.contains(":")) { int ci = ui.indexOf(':'); method = ui.substring(0, ci); pass = ui.substring(ci + 1); }
+                        else { try { String d = new String(Base64.decode(ui, Base64.DEFAULT), StandardCharsets.UTF_8);
+                            int ci = d.indexOf(':'); if (ci > 0) { method = d.substring(0, ci); pass = d.substring(ci + 1); } } catch (Exception ignored) {} }
+                        if (method.isEmpty()) return null;
+                        y.append("name: ").append(q(name)).append("\ntype: ss\nserver: ").append(q(n.server))
+                         .append("\nport: ").append(n.port).append("\ncipher: ").append(q(method))
+                         .append("\npassword: ").append(q(pass)).append("\nudp: true");
+                        String plugin = p.getOrDefault("plugin", "");
+                        if (plugin.startsWith("obfs")) { y.append("\nplugin: obfs\nplugin-opts:\n  mode: ")
+                            .append(q(plugin.contains("mode=tls") ? "tls" : "http"));
+                            java.util.regex.Matcher m = java.util.regex.Pattern.compile("obfs-host=([^;]+)").matcher(plugin);
+                            if (m.find()) y.append("\n  host: ").append(q(m.group(1))); }
+                        break;
+                    }
+                    case "socks5": case "socks": case "http": case "https": {
+                        boolean isHttp = scheme.startsWith("http");
+                        n.proto = isHttp ? "HTTP" : "SOCKS5"; if (name.isEmpty()) name = n.proto;
+                        y.append("name: ").append(q(name)).append("\ntype: ").append(isHttp ? "http" : "socks5")
+                         .append("\nserver: ").append(q(n.server)).append("\nport: ").append(n.port);
+                        if (!userinfo.isEmpty()) { String[] up = dec(userinfo).split(":", 2);
+                            y.append("\nusername: ").append(q(up[0]));
+                            if (up.length > 1) y.append("\npassword: ").append(q(up[1])); }
+                        y.append("\nudp: true");
+                        if (scheme.equals("https")) { y.append("\ntls: true");
+                            if (!sni.isEmpty()) y.append("\nsni: ").append(q(sni));
+                            if (insecure) y.append("\nskip-cert-verify: true"); }
+                        break;
+                    }
+                    case "hysteria": {
+                        n.proto = "Hysteria"; if (name.isEmpty()) name = "Hysteria";
+                        String auth = !userinfo.isEmpty() ? dec(userinfo) : p.getOrDefault("auth", "");
+                        y.append("name: ").append(q(name)).append("\ntype: hysteria\nserver: ").append(q(n.server))
+                         .append("\nport: ").append(n.port);
+                        if (!auth.isEmpty()) y.append("\nauth-str: ").append(q(auth));
+                        String hsni = !sni.isEmpty() ? sni : p.getOrDefault("peer", "");
+                        if (!hsni.isEmpty()) y.append("\nsni: ").append(q(hsni));
+                        if (insecure) y.append("\nskip-cert-verify: true");
+                        if (!p.getOrDefault("upmbps", "").isEmpty()) y.append("\nup: ").append(q(p.get("upmbps")));
+                        if (!p.getOrDefault("downmbps", "").isEmpty()) y.append("\ndown: ").append(q(p.get("downmbps")));
+                        break;
+                    }
                     default: return null;
                 }
             }
@@ -263,20 +399,31 @@ class Server {
         return sb.toString();
     }
 
-    /** 连接实例配置: TUN fd占位%FD%, 单节点。serverIp已解析时替换server防DNS回环。 */
-    static String connectConfig(SubNode n, String serverIp) {
+    /** 连接实例配置: TUN fd占位%FD%, 单节点。serverIp已解析时替换server防DNS回环。
+     *  v0.6.5 chinaDirect(默认开, 与Windows同口径): GEOSITE,cn + GEOIP,CN,no-resolve 直连,
+     *  其余 MATCH,PROXY; 规则库随包落盘(ChinaDirect.ensureGeoFiles)+168h自更新。
+     *  关=只 MATCH,PROXY 全代理, 且不写geo段内核不加载规则库。 */
+    static String connectConfig(SubNode n, String serverIp, boolean chinaDirect) {
         String block = n.yamlBlock;
         if (serverIp != null && !serverIp.equals(n.server))
             block = block.replaceFirst("(?m)^server:.*$", "server: " + q(serverIp));
         return "mixed-port: 17893\nallow-lan: false\nmode: rule\nlog-level: info\nipv6: false\n"
             + "external-controller: '127.0.0.1:19091'\n"
+            + (chinaDirect
+                ? "geodata-mode: false\ngeo-auto-update: true\ngeo-update-interval: 168\n" : "")
             // v0.4.5 不写tun段: mihomo TUN需root读packages.xml, 非root必死; TUN改hev接管fd转SOCKS5
             + "dns:\n  enable: true\n  enhanced-mode: fake-ip\n  fake-ip-range: '198.18.0.1/16'\n"
+            // DNS防污染(v0.6.6, 与Windows v0.5.5同口径): respect-rules下非CN域名
+            // 经家宽出口DoH解析; CN域名nameserver-policy走223.5.5.5直连拿国内CDN;
+            // GEOIP加no-resolve只判裸IP, 国外域名不再被解析成CN IP误判直连。
             + "  respect-rules: true\n  nameserver:\n    - 'https://1.1.1.1/dns-query'\n"
-            + "  proxy-server-nameserver:\n    - '8.8.8.8'\n"
+            + (chinaDirect ? "  nameserver-policy:\n    'geosite:cn':\n      - '223.5.5.5'\n" : "")
+            + "  proxy-server-nameserver:\n    - '8.8.8.8'\n    - '223.5.5.5'\n"
             + "proxies:\n  - " + indent(block, "    ").trim() + "\n"
             + "proxy-groups:\n  - name: PROXY\n    type: select\n    proxies: [" + q(n.name) + "]\n"
-            + "rules:\n  - MATCH,PROXY\n";
+            + "rules:\n"
+            + (chinaDirect ? "  - GEOSITE,cn,DIRECT\n  - GEOIP,CN,DIRECT,no-resolve\n" : "")
+            + "  - MATCH,PROXY\n";
     }
 
     /** v0.4.6 配置自检: 写文件前查制表符/奇数缩进/未引号冒号值, 返回错误行(脱敏)或null。 */

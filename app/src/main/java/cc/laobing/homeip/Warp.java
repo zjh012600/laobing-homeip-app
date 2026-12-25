@@ -18,8 +18,8 @@ import java.util.*;
  * v0.3.1: ovpn3 不支持 socks-proxy 选项(真机 option_error), 改本地 TCP 转发器
  * (Forwarder)经 SOCKS 拨号到家宽节点, ovpn 配置 remote 指向 127.0.0.1 转发端口。
  * 链路: 手机 -> WARP(CF边缘) -> VPNGate家宽 -> 网站, 出口仍是家宽 IP。
- * 桌面已验(Mihomo v1.19.35): WARP单独 warp=on 出口为Cloudflare边缘IP;
- * 链式16台JP/KR成功3台出口为节点IP, 直连同批6台(机房网络好, 不代表手机)。
+ * 桌面已验(春川机 Mihomo v1.19.35): WARP单独 warp=on 出口104.28.207.57;
+ * 链式16台JP/KR成功3台出口为节点IP(210.97.103.109等), 直连同批6台(机房网络好, 不代表手机)。
  */
 class Warp {
     interface Log { void log(String m); }
@@ -48,7 +48,7 @@ class Warp {
     volatile java.util.List<String> lastCmd; volatile File lastDir;
     volatile Runnable onRestarted;
     volatile int lastBatchResets = 0; // v0.3.7 上批reset端点数, 决定是否换SNI重试
-    static final String ALT_SNI = "engage.cloudflareclient.com"; // v0.3.7 备用SNI: 桌面验engage/空SNI/zt-masque均warp=on且钉扎不破; 默认线缆SNI是consumer-masque.cloudflareclient.com(tcpdump实抓), 非cloudflareaccess.com
+    static final String ALT_SNI = "engage.cloudflareclient.com"; // v0.3.7 备用SNI: 春川桌面验engage/空SNI/zt-masque均warp=on且钉扎不破; 默认线缆SNI是consumer-masque.cloudflareclient.com(tcpdump实抓), 非cloudflareaccess.com
     volatile Thread healthThread; volatile boolean healthOn = false;
     Warp(Context c, Log l) { ctx = c; log = l; }
 
@@ -136,6 +136,9 @@ class Warp {
         } catch (Exception e) { log.log("WARP 注册异常：" + e); return false; }
     }
 
+    // v0.6.5 注: 这里的 MATCH,chain 只管 WARP 前置 SOCKS 本身(OpenVPN 连接经此
+    // 转发拨号), 用户流量走 OpenVPN TUN 不经此 mihomo, 国内直连分流不在这里做
+    // (免费模式在 OvpnService 做 CN 路由排除, 服务器模式在 Server.connectConfig)。
     String configYaml(String epIp, String epPort) { return configYaml(epIp, epPort, SOCKS_PORT); }
     String configYaml(String epIp, String epPort, int socks) {
         SharedPreferences s = sp();
@@ -235,7 +238,7 @@ class Warp {
     /** v0.3.3 MASQUE通道(usque v5.0.0 MIT, 内嵌libusque.so): WG的UDP被网络全灭时
      *  改走MASQUE——先HTTP/2 over TCP+TLS 443(纯TCP), 再HTTP/3 QUIC。
      *  v0.3.4 端点扫描: 真机H2单端点162.159.198.2被reset, H3报[::] operation not permitted。
-     *  实测30端点: 198.2-10/199.2-10共18个H2通(warp=on), 197段与.1证书钉扎失败。
+     *  春川实测30端点: 198.2-10/199.2-10共18个H2通(warp=on), 197段与.1证书钉扎失败。
      *  故扫描序=上次成功>198/199的.2-.10>其余, 并行3个x每端点8秒, 整轮上限90秒。
      *  端点经config.json的endpoint_h2_v4/endpoint_v4指定(usque无endpoint参数);
      *  endpoint_v6/endpoint_h2_v6清空强制IPv4, 防H3走[::]双栈socket被安卓VPN拦。 */
