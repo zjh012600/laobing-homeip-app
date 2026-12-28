@@ -7,7 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 
 /**
- * v0.4.0 服务器配对: 解析家宽版订阅(base64五协议链接 / Clash YAML / 单条链接),
+ * v0.4.0 服务器配对: 解析家宽版订阅(base64六协议链接 / Clash YAML / 单条链接),
  * 生成 Mihomo 配置。内核复用已内嵌的 libmihomo.so(与WARP前置同一内核):
  * 测速用无TUN实例+external-controller delay API实测协议延迟;
  * 连接用TUN实例, VpnService的TUN fd经config tun.file-descriptor传给子进程。
@@ -19,7 +19,7 @@ class Server {
         String name, proto, server; int port;
         String yamlBlock; // mihomo proxies 下一条的完整YAML(不含首行"- ")
         long latency = -1; String delayErr = "";
-        // v0.6.5 口径统一: latency恒为「到服务器」延迟(五协议同口径主显),
+        // v0.6.5 口径统一: latency恒为「到服务器」延迟(六协议同口径主显),
         // TCP协议=TCP连接RTT; UDP协议(Hy2/TUIC)=QUIC版本协商探测RTT,
         // 测不到时TCP端口可达兜底(latencyKind标「到服务器·TCP兜底」)。
         // delay API整圈只进handshakeMs另标, 不再冒充主显延迟误导快慢。
@@ -42,7 +42,7 @@ class Server {
             // 只有自家面板命名(云上老兵-*)无标记时才按默认判
             if (!nm.startsWith("云上老兵")) return false;
             String p = proto == null ? "" : proto.toLowerCase(Locale.US);
-            return p.contains("hysteria") || p.contains("hy2");
+            return p.contains("hysteria") || p.contains("hy2") || p.contains("httpupgrade");
         }
         String label() {
             String lat = latency >= 0 ? latency + "ms" : (delayErr.isEmpty() ? "未测" : "未测到");
@@ -50,7 +50,7 @@ class Server {
             String hs = !tested ? "" : handshakeMs < 0 ? " · 握手不通"
                 : " · 握手整圈 " + handshakeMs + "ms";
             return name + "\n" + proto + " · " + server + ":" + port + " · 延迟(" + latencyKind + ") " + lat + hs
-                + (directExit() ? "\n🔴 出口是服务器IP，不是家宽（直连极速，机房IP）" : "");
+                + (directExit() ? "\n🟡 出口是服务器IP，不是家宽（直连极速，机房IP）" : "");
         }
     }
 
@@ -212,19 +212,26 @@ class Server {
                     || "true".equals(p.get("allowInsecure"));
                 switch (scheme) {
                     case "vless": {
-                        n.proto = "VLESS Reality";
-                        if (name.isEmpty()) name = "VLESS";
+                        String type0 = p.getOrDefault("type", "tcp");
+                        n.proto = type0.equals("httpupgrade") ? "VLESS HTTPUpgrade"
+                            : "reality".equals(p.getOrDefault("security", "")) ? "VLESS Reality" : "VLESS";
+                        if (name.isEmpty()) name = n.proto;
                         y.append("name: ").append(q(name)).append("\ntype: vless\nserver: ").append(q(n.server))
                          .append("\nport: ").append(n.port).append("\nuuid: ").append(q(dec(userinfo)))
                          .append("\nudp: true");
                         if (!p.getOrDefault("flow", "").isEmpty()) y.append("\nflow: ").append(q(p.get("flow")));
                         String type = p.getOrDefault("type", "tcp");
                         if (type.equals("tcp")) y.append("\nnetwork: tcp"); // v0.4.7 与面板Clash YAML一致显式写, 不靠mihomo默认
-                        if (type.equals("ws")) {
+                        if (type.equals("ws") || type.equals("httpupgrade")) {
+                            // mihomo 口径: HTTPUpgrade = network: ws + v2ray-http-upgrade: true
                             y.append("\nnetwork: ws\nws-opts:\n  path: ").append(q(p.getOrDefault("path", "/")));
+                            if (type.equals("httpupgrade"))
+                                y.append("\n  v2ray-http-upgrade: true");
                             if (!p.getOrDefault("host", "").isEmpty())
                                 y.append("\n  headers:\n    Host: ").append(q(p.get("host")));
                         }
+                        if (type.equals("grpc") && !p.getOrDefault("serviceName", "").isEmpty())
+                            y.append("\nnetwork: grpc\ngrpc-opts:\n  grpc-service-name: ").append(q(p.get("serviceName")));
                         String sec = p.getOrDefault("security", "");
                         if (sec.equals("reality") || sec.equals("tls")) {
                             y.append("\ntls: true");
@@ -233,7 +240,9 @@ class Server {
                                 y.append("\nreality-opts:\n  public-key: ").append(q(p.getOrDefault("pbk", "")))
                                  .append("\n  short-id: ").append(q(p.getOrDefault("sid", "")));
                             y.append("\nclient-fingerprint: ").append(q(p.getOrDefault("fp", "chrome")));
-                            if (insecure) y.append("\nskip-cert-verify: true");
+                            if (!p.getOrDefault("pinSHA256", "").isEmpty())
+                                y.append("\nfingerprint: ").append(q(p.get("pinSHA256")));
+                            else if (insecure) y.append("\nskip-cert-verify: true");
                         }
                         break;
                     }

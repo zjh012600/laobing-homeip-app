@@ -32,7 +32,7 @@ import kotlin.Unit;
 
 /** 云上老兵·家宽 App v0.1 双模式 MVP：免费直连 VPNGate / 我的服务器（配对占位）。Clean-room 自研。 */
 public class MainActivity extends Activity {
-    static final String APP_VERSION = "v0.6.7"; // 标题/反馈摘要共用, 与 manifest versionName 同步改
+    static final String APP_VERSION = "v0.6.8"; // 标题/反馈摘要共用, 与 manifest versionName 同步改
     // v0.6.1 反馈帖占位链接：博客帖子尚未发布，发布后必须核对实际 URL 再改此常量（改完发新版）。
     static final String FEEDBACK_URL = "https://laobing.loveyaogu.com/posts/homeip-app-feedback.html";
     // v0.6.2 版本更新检查: 查 GitHub 仓库最新 Release 的 tag_name 与当前 versionName 比较
@@ -107,6 +107,8 @@ public class MainActivity extends Activity {
     LinearLayout serverBar;
     // v0.4.9 一键连接(自动选最快): autoBusy覆盖测速+逐个尝试全程, autoGen取消令牌
     Button autoBtn; volatile boolean autoBusy = false, pendingAuto = false;
+    Button homeAutoBtn; Button discBtn, srvDiscBtn; // v0.6.8 没连接不显示断开
+    volatile boolean autoHomeOnly = false; // v0.6.8 一键连最快（家宽）(只服务器页)
     Button freeAutoBtn; volatile boolean pendingFreeAuto = false; // v0.6.3 免费一键: 测速完自动连最快
     volatile int autoGen = 0; List<Server.SubNode> autoQueue = new ArrayList<>();
     int autoIdx = 0; volatile Server.SubNode autoCandidate = null;
@@ -427,7 +429,9 @@ Button[] tabBtns = new Button[2];
                     exitView.setText("当前面板出口："+panelExitIp);
                 } else exitView.setVisibility(View.GONE);
             } }
-        if (freeAutoBtn != null && !pendingFreeAuto) freeAutoBtn.setText(connected || current != null ? "⏹ 断开连接" : "🚀 一键连接（自动选最快）");
+        if (freeAutoBtn != null && !pendingFreeAuto) freeAutoBtn.setText(connected ? "⏹ 断开连接" : "🚀 一键连接（自动选最快）");
+        if (discBtn != null) discBtn.setVisibility(connected ? View.VISIBLE : View.GONE);
+        if (srvDiscBtn != null) srvDiscBtn.setVisibility(serverConnected ? View.VISIBLE : View.GONE);
         }); }
     java.util.Set<String> favs(){ return new java.util.HashSet<>(getPreferences(MODE_PRIVATE).getStringSet("favs",new java.util.HashSet<>())); }
     boolean isFav(Node n){ return favs().contains(n.ip+":"+n.remotePort()); }
@@ -445,7 +449,7 @@ if (warpInfo!= null) warpInfo.setVisibility(m == 0? View.VISIBLE: View.GONE);
 if (serverScroll!= null) serverScroll.setVisibility(m == 1? View.VISIBLE: View.GONE); else if (serverPane!= null) serverPane.setVisibility(m == 1? View.VISIBLE: View.GONE);
 if (freePane!= null) freePane.setVisibility(m == 1? View.GONE: View.VISIBLE);
 if (m == 0) log("切到 免费连接 Tab（点连接才启动WARP前置，失败自动回退直连）");
-if (m == 1) { log("切到 服务器配对 Tab（自己的家宽版服务器，五协议）");
+if (m == 1) { log("切到 服务器配对 Tab（自己的家宽版服务器，六协议）");
     // v0.6.4 用户拍板: 有服务器的人不用免费预热, 切过来立即停WARP内核+健康探活,
     // 不耗资源/流量/电量, 不与服务器TUN探活打架; 免费连接正经WARP承载时保留(停了就是静默断活连接)
     if (connMode == 1 && current != null && ConnState.mode == ConnState.MODE_FREE)
@@ -568,7 +572,7 @@ root.addView(warpInfo);
         freePane.addView(freeAutoBtn, freeAutoLp);
         freePane.addView(tv("下面是手动操作，不用管：", 12, Color.GRAY));
         LinearLayout row = new LinearLayout(this);
-        Button refresh = btn("刷新节点"), test = btn("只测速"), fastest = btn("手动连最快"), disc = btn("断开");
+        Button refresh = btn("刷新节点"), test = btn("只测速"), fastest = btn("手动连最快"), disc = btn("断开"); discBtn = disc; disc.setVisibility(View.GONE);
         refresh.setOnClickListener(v -> refreshList());
         test.setOnClickListener(v -> speedTest());
         fastest.setOnClickListener(v -> { Node n = best(); if (n != null) connect(n); else toast(speedTested ? "没有可达节点，刷新清单再测速" : "先点测速，活节点出来再连最快"); });
@@ -622,7 +626,7 @@ row.addView(b, new LinearLayout.LayoutParams(0, -2, 1));} // v0.3.0 等宽四等
         importBtn.setOnClickListener(v -> importLinks());
         pairPane.addView(importBtn);
         LinearLayout srvRow = new LinearLayout(this);
-        Button fetchBtn = btn("第3步 拉取节点"), srvTest = btn("测速"), srvDisc = btn("断开"), scan = btn("扫码(未上线)"); scan.setEnabled(false); scan.setTextColor(Color.GRAY);
+        Button fetchBtn = btn("第3步 拉取节点"), srvTest = btn("测速"), srvDisc = btn("断开"), scan = btn("扫码(未上线)"); srvDiscBtn = srvDisc; srvDisc.setVisibility(View.GONE); scan.setEnabled(false); scan.setTextColor(Color.GRAY);
         fetchBtn.setOnClickListener(v -> fetchSubscription());
         srvTest.setOnClickListener(v -> serverSpeedTest());
         srvDisc.setOnClickListener(v -> disconnectAll("手动断开[服务器配对]"));
@@ -643,8 +647,8 @@ row.addView(b, new LinearLayout.LayoutParams(0, -2, 1));} // v0.3.0 等宽四等
         sec1.setTypeface(null, android.graphics.Typeface.BOLD); sec1.setPadding(0, dp(6), 0, 0); serverPane.addView(sec1);
         TextView sec1Desc = tv("配对好以后，点蓝色大按钮就行，自动选最快。也可以手动点下面任意一行。", 12, Color.rgb(84,110,122));
         sec1Desc.setMaxLines(2); serverPane.addView(sec1Desc);
-        // v0.4.9 一键连接大按钮: 自动测五协议选握手通且整圈最快, 失败自动换下一个; 连接中变断开
-        autoBtn = btn("🚀 一键连接（自动选最快）");
+        // v0.4.9 一键连接大按钮: 自动测六协议选握手通且整圈最快, 失败自动换下一个; 连接中变断开
+        autoBtn = btn("🚀 一键连最快（直出）");
         autoBtn.setSingleLine(true); autoBtn.setTextSize(18);
         autoBtn.setTypeface(null, android.graphics.Typeface.BOLD);
         autoBtn.setBackgroundColor(Color.rgb(21,101,192)); autoBtn.setTextColor(Color.WHITE);
@@ -652,25 +656,34 @@ row.addView(b, new LinearLayout.LayoutParams(0, -2, 1));} // v0.3.0 等宽四等
         LinearLayout.LayoutParams autoLp = new LinearLayout.LayoutParams(-1, dp(56));
         autoLp.setMargins(0, dp(4), 0, dp(4));
         serverPane.addView(autoBtn, autoLp);
+        // v0.6.8 一键连最快（家宽）: 只在家宽出口节点里选, 直连不参与; 只出现在服务器页
+        homeAutoBtn = btn("🏠 一键连最快（家宽）");
+        homeAutoBtn.setSingleLine(true); homeAutoBtn.setTextSize(16);
+        homeAutoBtn.setTypeface(null, android.graphics.Typeface.BOLD);
+        homeAutoBtn.setBackgroundColor(Color.rgb(46,125,50)); homeAutoBtn.setTextColor(Color.WHITE);
+        homeAutoBtn.setOnClickListener(v -> onHomeAutoBtn());
+        LinearLayout.LayoutParams homeLp = new LinearLayout.LayoutParams(-1, dp(48));
+        homeLp.setMargins(0, dp(2), 0, dp(4));
+        serverPane.addView(homeAutoBtn, homeLp);
         serverList = new ListView(this);
         serverAdapter = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, new ArrayList<>()) {
             @Override public View getView(int pos, View cv, android.view.ViewGroup parent) {
                 TextView t=(TextView)super.getView(pos,cv,parent); t.setTextSize(13); t.setPadding(12,6,12,6);
                 Server.SubNode n=pos<subNodes.size()?subNodes.get(pos):null;
-                // v0.6.5 直出协议(Hy2等)整行标红: 出口是服务器IP不是家宽, 与面板红=直连同口径
+                // v0.6.8 直连整行标黄(红色只表不通): 出口是服务器IP不是家宽
                 boolean direct = n != null && n.directExit();
                 if(n!=null && n==serverCurrent && serverConnected){ t.setBackgroundColor(Color.rgb(200,230,201));
-                    t.setTextColor(direct ? Color.rgb(183,28,28) : Color.rgb(27,94,32)); }
+                    t.setTextColor(direct ? Color.rgb(230,81,0) : Color.rgb(27,94,32)); }
                 else if(n!=null && n.unreachable()){ t.setBackgroundColor(Color.rgb(238,238,238));
-                    t.setTextColor(direct ? Color.rgb(198,120,120) : Color.rgb(158,158,158)); } // v0.4.9 测速不通标灰, 仍可手动点
-                else if(direct){ t.setBackgroundColor(Color.rgb(255,235,238)); t.setTextColor(Color.rgb(183,28,28)); }
+                    t.setTextColor(Color.rgb(198,40,40)); } // v0.6.8 测速不通红字(红色只表不通), 仍可手动点
+                else if(direct){ t.setBackgroundColor(Color.rgb(255,248,225)); t.setTextColor(Color.rgb(230,81,0)); }
                 else { t.setBackgroundColor(Color.WHITE); t.setTextColor(Color.rgb(38,50,56)); }
                 return t; } };
         serverList.setAdapter(serverAdapter);
         serverList.setOnItemClickListener((pp, v, i, id) -> { if (i < subNodes.size()) {
             if (autoBusy) cancelAuto("手动点协议, 取消一键连接"); // v0.4.9 手动意图优先
             connectServer(subNodes.get(i)); } });
-        serverPane.addView(serverList, new LinearLayout.LayoutParams(-1, dp(310))); // v0.5.9 五协议完整显示, AnyTLS不再被裁
+        serverPane.addView(serverList, new LinearLayout.LayoutParams(-1, dp(310))); // v0.5.9 六协议完整显示, AnyTLS不再被裁
         // v0.4.2 出口节点区：配对成功后显示，未配对隐藏
         exitPane = new LinearLayout(this); exitPane.setOrientation(LinearLayout.VERTICAL);
         exitPane.setVisibility(View.GONE);
@@ -1901,7 +1914,7 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
         }
         if (!url.startsWith("http")) { // 直接粘贴的链接文本/配对码
             List<Server.SubNode> got = Server.parseSubscription(url);
-            if (got.isEmpty()) { toast("没解析出节点，粘贴订阅链接或五协议链接"); log("[服务器配对] 粘贴内容没解析出节点"); return; }
+            if (got.isEmpty()) { toast("没解析出节点，粘贴订阅链接或六协议链接"); log("[服务器配对] 粘贴内容没解析出节点"); return; }
             onSubscriptionOk(url, url, got, isAdd); return;
         }
         status.setText("状态：[服务器配对] 拉取订阅中…");
@@ -2081,7 +2094,7 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
             finally { serverTesting = false; }
         });
     }
-    // v0.4.9 测速核心抽出复用: 手动测速与一键连接同一套(五协议到服务器延迟+握手整圈, v0.6.5 UDP补到服务器)。
+    // v0.4.9 测速核心抽出复用: 手动测速与一键连接同一套(六协议到服务器延迟+握手整圈, v0.6.5 UDP补到服务器)。
     // auto=true时超时收紧(UDP整圈6秒重试一次/TCP握手5秒, 晚高峰UDP被限不空等20秒/台),
     // 且可被cancelAuto打断(gen对不上即停, 当前台不落判死结果)。返回测速内核是否跑完。
     boolean probeOne(Server.SubNode n, boolean auto, int gen, int udpTimeout, int hsTimeout) {
@@ -2197,15 +2210,32 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
     void updateAutoBtn() { runOnUiThread(() -> { if (autoBtn == null) return;
         if (autoBusy) { autoBtn.setText("⏳ 自动选最快中…（点我断开）");
             autoBtn.setBackgroundColor(Color.rgb(230,126,34)); }
-        else if (serverConnected || serverCurrent != null) { autoBtn.setText("断开");
+        else if (serverConnected) { autoBtn.setText("断开");
             autoBtn.setBackgroundColor(Color.rgb(198,40,40)); }
-        else { autoBtn.setText("🚀 一键连接（自动选最快）");
+        else { autoBtn.setText("🚀 一键连最快（直出）");
             autoBtn.setBackgroundColor(Color.rgb(21,101,192)); }
-        autoBtn.setTextColor(Color.WHITE); }); }
+        autoBtn.setTextColor(Color.WHITE);
+        if (homeAutoBtn != null) {
+            boolean hasHome = false;
+            for (Server.SubNode n : subNodes) if (!n.directExit()) { hasHome = true; break; }
+            homeAutoBtn.setEnabled(hasHome || autoBusy || serverConnected || serverCurrent != null);
+            homeAutoBtn.setAlpha(homeAutoBtn.isEnabled() ? 1f : 0.45f);
+            homeAutoBtn.setText(autoBusy && autoHomeOnly ? "⏳ 选最快家宽中…（点我断开）"
+                : serverConnected ? "断开" : "🏠 一键连最快（家宽）");
+        } }); }
     void onAutoBtn() {
         if (autoBusy || serverConnected || serverCurrent != null) {
             disconnectAll(autoBusy ? "[一键连接] 手动取消/断开" : "手动断开[服务器配对]"); return; }
         startAutoConnect();
+    }
+    void onHomeAutoBtn() {
+        if (autoBusy || serverConnected || serverCurrent != null) {
+            disconnectAll(autoBusy ? "[一键连最快（家宽）] 手动取消/断开" : "手动断开[服务器配对]"); return; }
+        boolean hasHome = false;
+        for (Server.SubNode n : subNodes) if (!n.directExit()) { hasHome = true; break; }
+        if (!hasHome) { toast("当前没有家宽节点（都是直连），先配对自己的服务器");
+            log("[一键连最快（家宽）] 没有家宽节点, 直连不参与"); return; }
+        startAutoConnect(true);
     }
     void cancelAuto(String why) {
         if (!autoBusy) return;
@@ -2214,7 +2244,9 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
         log("[一键连接] 已取消: " + why);
         updateAutoBtn();
     }
-    void startAutoConnect() {
+    void startAutoConnect() { startAutoConnect(false); }
+    void startAutoConnect(boolean homeOnly) {
+        autoHomeOnly = homeOnly;
         if (subNodes.isEmpty()) { toast("先粘贴订阅链接，点「拉取节点」配对服务器");
             log("[一键连接] 还没配对服务器, 先粘贴订阅链接拉取节点"); expandPairing(); return; }
         if (serverTesting) { toast("测速进行中，稍等再点一键连接");
@@ -2241,11 +2273,13 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
         }
         Srv a = activeServer();
         log("[一键连接] 开始: 服务器 " + (a != null ? a.name : "")
-            + ", 自动测 " + subNodes.size() + " 个协议（五协议都测到服务器延迟+握手整圈）"
+            + ", 自动测 " + subNodes.size() + " 个协议（六协议都测到服务器延迟+握手整圈）"
             + ", 选握手通且整圈最快的连, 连不上自动换下一个");
         status.setText("状态：[一键连接] 测速选最快中…");
         updateAutoBtn();
-        final List<Server.SubNode> snap = new ArrayList<>(subNodes);
+        final List<Server.SubNode> snap = new ArrayList<>();
+        for (Server.SubNode n : subNodes) if (!autoHomeOnly || !n.directExit()) snap.add(n);
+        if (autoHomeOnly) log("[一键连最快（家宽）] 只在 " + snap.size() + " 个家宽节点里选, 直连不参与");
         serverTesting = true;
         pool.execute(() -> {
             boolean ok;
@@ -2365,8 +2399,8 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
             log("[国内直连] " + (chinaDirect
                     ? "开（GEOSITE,cn + GEOIP,CN 直连, 其余走家宽）" : "关（全部走家宽）"));
             if (n.directExit()) { // v0.6.5 直出协议连接前明说, 不让用户误以为家宽出口
-                log("[服务器配对] 🔴 " + n.name + " 是直连协议: 出口是服务器IP（机房IP），不是家宽住宅IP");
-                runOnUiThread(() -> toast("🔴 出口是服务器IP，不是家宽"));
+                log("[服务器配对] 🟡 " + n.name + " 是直连协议: 出口是服务器IP（机房IP），不是家宽住宅IP");
+                runOnUiThread(() -> toast("🟡 出口是服务器IP，不是家宽"));
             }
             Intent svc = new Intent(this, ServerVpnService.class);
             svc.setAction(ServerVpnService.ACTION_START);

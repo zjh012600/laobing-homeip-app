@@ -18,7 +18,7 @@ import java.util.List;
 
 /**
  * 服务器配对连接服务: VpnService建TUN, hev-socks5-tunnel(AAR JNI)接管fd转SOCKS5,
- * libmihomo.so子进程只做五协议出站(混合口17893)到用户自己的家宽版服务器。
+ * libmihomo.so子进程只做六协议出站(混合口17893)到用户自己的家宽版服务器。
  * v0.4.5: 原mihomo tun.file-descriptor路线废弃——mihomo Android版无条件
  * buildAndroidRules读/data/system/packages.xml(需root), 非root Start TUN必死。
  * 防回环: 服务器IP与上游DNS(8.8.8.8/1.1.1.1)以/32排除出TUN路由, 子进程同UID
