@@ -32,7 +32,7 @@ import kotlin.Unit;
 
 /** 云上老兵·家宽 App v0.1 双模式 MVP：免费直连 VPNGate / 我的服务器（配对占位）。Clean-room 自研。 */
 public class MainActivity extends Activity {
-    static final String APP_VERSION = "v0.6.8"; // 标题/反馈摘要共用, 与 manifest versionName 同步改
+    static final String APP_VERSION = "v0.6.11"; // 标题/反馈摘要共用, 与 manifest versionName 同步改
     // v0.6.1 反馈帖占位链接：博客帖子尚未发布，发布后必须核对实际 URL 再改此常量（改完发新版）。
     static final String FEEDBACK_URL = "https://laobing.loveyaogu.com/posts/homeip-app-feedback.html";
     // v0.6.2 版本更新检查: 查 GitHub 仓库最新 Release 的 tag_name 与当前 versionName 比较
@@ -100,7 +100,7 @@ public class MainActivity extends Activity {
     org.json.JSONArray exitCountriesData; JSONObject exitCurrent; String selectedExitCountry = "", exitSwitchLabel = "";
     final List<JSONObject> allExitNodes = new ArrayList<>(); // v0.5.9 国家网格筛选只影响显示, 不动切换接口
     // v0.4.8 多服务器配对: 列表+横排标签条, 每台保存订阅链接/节点原文/出口缓存
-    static class Srv { String name="", url="", raw="", exitCache=""; String kind="pair"; } // v0.6.7 kind: pair=自家服务器配对 import=导入订阅/节点
+    static class Srv { String name="", url="", raw="", exitCache=""; String kind="pair"; String clones=""; String hidden=""; } // v0.6.9 内测 clones=克隆节点JSON // v0.6.7 kind: pair=自家服务器配对 import=导入订阅/节点 // v0.6.11-beta hidden=本机已删除订阅节点墓碑(编码串)
     EditText importInput;
     final List<Srv> servers = new ArrayList<>();
     volatile int activeSrv = -1; volatile String connectedSrvName = null; boolean addingServer = false;
@@ -108,6 +108,7 @@ public class MainActivity extends Activity {
     // v0.4.9 一键连接(自动选最快): autoBusy覆盖测速+逐个尝试全程, autoGen取消令牌
     Button autoBtn; volatile boolean autoBusy = false, pendingAuto = false;
     Button homeAutoBtn; Button discBtn, srvDiscBtn; // v0.6.8 没连接不显示断开
+    Button restoreBtn; // v0.6.11-beta 恢复已删除节点(当前组有墓碑才显示)
     volatile boolean autoHomeOnly = false; // v0.6.8 一键连最快（家宽）(只服务器页)
     Button freeAutoBtn; volatile boolean pendingFreeAuto = false; // v0.6.3 免费一键: 测速完自动连最快
     volatile int autoGen = 0; List<Server.SubNode> autoQueue = new ArrayList<>();
@@ -131,7 +132,7 @@ Button[] tabBtns = new Button[2];
     volatile int connGen = 0; volatile int probeGen = 0, transportGen = -1; // v0.2.6 探活可取消/传输错误去重
     // v0.5.6 链式连续EOF判WARP前置死: 探活通过的节点连着EOF不是节点坏是前置死,
     // 连失3台自动停内核换通道重启WARP再连, 这几台不冷却; 每轮连接最多自动换2次防循环
-    int chainEofStreak = 0, warpChannelRestarts = 0; boolean directFallbackDone = false; volatile String lastExitIp = null, panelExitIp = null; // v0.5.8 链式全败回退直连只做一次; 服务器出口回读/面板出口缓存
+    int chainEofStreak = 0, warpChannelRestarts = 0; boolean directFallbackDone = false; volatile String lastExitIp = null, panelExitIp = null; volatile boolean exitReadFailed = false; // 回读重试耗尽才置位, 文案不再永远待回读 // v0.5.8 链式全败回退直连只做一次; 服务器出口回读/面板出口缓存
     volatile boolean warpRestarting = false; // v0.5.6 换通道重启期间旧回调/超时不许抢跑换台
     final java.util.List<Node> chainEofNodes = new ArrayList<>();
     final java.util.Set<java.io.Closeable> activeProbeSockets = ConcurrentHashMap.newKeySet(); boolean svcActive = false; Node pendingLaunch = null; int pendingGen = 0, keepaliveGen = -1; int attemptsLeft = 0;
@@ -399,12 +400,23 @@ Button[] tabBtns = new Button[2];
     }
     static String flag(String cc){ if(cc==null||cc.length()!=2) return "🌐"; cc=cc.toUpperCase(Locale.US);
         return new String(Character.toChars(0x1F1E6+cc.charAt(0)-'A'))+new String(Character.toChars(0x1F1E6+cc.charAt(1)-'A')); }
+    /** 服务器配对出口文案: 实际回读优先; 直连节点绝不拿面板家宽出口顶替
+     *  (2026-12-28 真机: 直连出口应为服务器IP, 顶上却显面板家宽出口误导);
+     *  家宽节点没回读到才用面板值并明说。判定与黄色警告同源 directExit()。 */
+    static String serverExitText(Server.SubNode n, String lastExit, String panelExit) {
+        return serverExitText(n, lastExit, panelExit, false);
+    }
+    static String serverExitText(Server.SubNode n, String lastExit, String panelExit, boolean readFailed) {
+        if (lastExit != null && !lastExit.isEmpty()) return "出口 IP：" + lastExit;
+        if (readFailed) return "出口 IP：回读不到（浏览器打开 ip 查询站确认）";
+        if (n != null && n.directExit()) return "出口 IP：待回读（直连应为服务器 IP）";
+        if (panelExit != null && !panelExit.isEmpty()) return "家宽出口 IP：" + panelExit + "（面板）";
+        return "出口 IP：待回读";
+    }
     void updateCard(){ runOnUiThread(()->{ if(bigFlag==null) return;
         if(connMode==2 && serverCurrent!=null){ bigFlag.setText("🏠"); bigState.setText((serverConnected?"● 已连接 ":"○ 连接中 ")+"[服务器配对] "+serverCurrent.name);
-            // v0.5.9 出口独占一行完整显示: 回读真值优先, 其次面板当前出口
             if (exitView!=null) { exitView.setVisibility(View.VISIBLE);
-                exitView.setText(lastExitIp!=null ? "出口 IP："+lastExitIp
-                    : panelExitIp!=null ? "出口 IP："+panelExitIp+"（面板）" : "出口 IP：待回读"); } }
+                exitView.setText(serverExitText(serverCurrent, lastExitIp, panelExitIp, exitReadFailed)); } }
         else if(current!=null){ bigFlag.setText(flag(current.countryCode));
             // v0.5.7 真机链式已真通(浏览器出口KT家宽): 自检EPERM无法自动确认时不再像没通,
             // 状态改已连接+出口请浏览器核对; 出口位显示节点IP并标注NAT出口可能不同
@@ -414,14 +426,14 @@ Button[] tabBtns = new Button[2];
                     exitView.setText("节点IP："+current.ip+"（出口NAT可能不同）"); }
             } else { bigState.setText((connected?(dataPlaneOk?"● 已连接 ":"◐ 控制面通·数据面验证中 "):"○ 连接中 ")+(connMode==1?"[WARP链式] ":"[直连] ")+countryCn(current)+" "+current.ip+(current.purity.isEmpty()?"":" · "+current.purity));
                 if (exitView!=null) { exitView.setVisibility(View.VISIBLE);
-                    exitView.setText(lastExitIp!=null ? "出口 IP："+lastExitIp : "节点IP："+current.ip+"（出口NAT可能不同）"); } } }
+                    exitView.setText(lastExitIp!=null ? "出口 IP："+lastExitIp : "节点IP："+current.ip+"（出口NAT可能不同）"+(exitReadFailed?" · 出口回读不到，浏览器确认":"")); } } }
         else if (ConnState.active()) { // v0.6.4 本地字段未恢复完也不许误报未连接
             bigFlag.setText(ConnState.mode == ConnState.MODE_SERVER ? "🏠" : "🌐");
             bigState.setText((ConnState.phase == ConnState.PHASE_CONNECTED ? "● 已连接 "
                 : ConnState.phase == ConnState.PHASE_HELD ? "○ 已断开（隧道保持防回落）"
                 : "◐ 状态核对中 ") + ConnState.label);
             if (exitView != null) { exitView.setVisibility(View.VISIBLE);
-                exitView.setText(ConnState.exitIp != null ? "出口 IP：" + ConnState.exitIp : "出口 IP：待回读"); } }
+                exitView.setText(ConnState.exitIp != null ? "出口 IP：" + ConnState.exitIp : exitReadFailed ? "出口 IP：回读不到（浏览器打开 ip 查询站确认）" : "出口 IP：待回读"); } }
         else { bigFlag.setText("🌐"); bigState.setText("未连接 · 点下面大按钮开始");
             if (exitView!=null) {
                 if (tabMode==1 && panelExitIp!=null && !panelExitIp.isEmpty()) {
@@ -652,6 +664,8 @@ row.addView(b, new LinearLayout.LayoutParams(0, -2, 1));} // v0.3.0 等宽四等
         autoBtn.setSingleLine(true); autoBtn.setTextSize(18);
         autoBtn.setTypeface(null, android.graphics.Typeface.BOLD);
         autoBtn.setBackgroundColor(Color.rgb(21,101,192)); autoBtn.setTextColor(Color.WHITE);
+        autoBtn.setGravity(android.view.Gravity.CENTER); autoBtn.setPadding(0, 0, 0, 0);
+        autoBtn.setMinHeight(dp(56)); autoBtn.setMinimumHeight(dp(56));
         autoBtn.setOnClickListener(v -> onAutoBtn());
         LinearLayout.LayoutParams autoLp = new LinearLayout.LayoutParams(-1, dp(56));
         autoLp.setMargins(0, dp(4), 0, dp(4));
@@ -661,10 +675,18 @@ row.addView(b, new LinearLayout.LayoutParams(0, -2, 1));} // v0.3.0 等宽四等
         homeAutoBtn.setSingleLine(true); homeAutoBtn.setTextSize(16);
         homeAutoBtn.setTypeface(null, android.graphics.Typeface.BOLD);
         homeAutoBtn.setBackgroundColor(Color.rgb(46,125,50)); homeAutoBtn.setTextColor(Color.WHITE);
+        homeAutoBtn.setGravity(android.view.Gravity.CENTER); homeAutoBtn.setPadding(0, 0, 0, 0);
+        homeAutoBtn.setMinHeight(dp(48)); homeAutoBtn.setMinimumHeight(dp(48));
         homeAutoBtn.setOnClickListener(v -> onHomeAutoBtn());
         LinearLayout.LayoutParams homeLp = new LinearLayout.LayoutParams(-1, dp(48));
-        homeLp.setMargins(0, dp(2), 0, dp(4));
+        homeLp.setMargins(0, dp(6), 0, dp(4));
         serverPane.addView(homeAutoBtn, homeLp);
+        // v0.6.11-beta 恢复已删除节点: 当前组有本机删除记录才显示(条数随删/恢复走)
+        restoreBtn = btn("↩ 恢复已删除节点");
+        restoreBtn.setSingleLine(true); restoreBtn.setTextSize(13);
+        restoreBtn.setVisibility(View.GONE);
+        restoreBtn.setOnClickListener(v -> restoreHiddenDialog());
+        serverPane.addView(restoreBtn);
         serverList = new ListView(this);
         serverAdapter = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, new ArrayList<>()) {
             @Override public View getView(int pos, View cv, android.view.ViewGroup parent) {
@@ -683,6 +705,8 @@ row.addView(b, new LinearLayout.LayoutParams(0, -2, 1));} // v0.3.0 等宽四等
         serverList.setOnItemClickListener((pp, v, i, id) -> { if (i < subNodes.size()) {
             if (autoBusy) cancelAuto("手动点协议, 取消一键连接"); // v0.4.9 手动意图优先
             connectServer(subNodes.get(i)); } });
+        serverList.setOnItemLongClickListener((pp, v, i, id) -> { // v0.6.11-beta 长按菜单: 克隆改优选/删除(长按+确认, 不误触连接)
+            if (i < subNodes.size()) nodeMenu(subNodes.get(i)); return true; });
         serverPane.addView(serverList, new LinearLayout.LayoutParams(-1, dp(310))); // v0.5.9 六协议完整显示, AnyTLS不再被裁
         // v0.4.2 出口节点区：配对成功后显示，未配对隐藏
         exitPane = new LinearLayout(this); exitPane.setOrientation(LinearLayout.VERTICAL);
@@ -792,10 +816,11 @@ logRow.addView(b, new LinearLayout.LayoutParams(0, -2, 1));}
         String mode, nodeExit;
         if (connMode == 2 && serverCurrent != null) {
             mode = "服务器配对（" + serverCurrent.proto + "）" + (serverConnected ? "·已连接" : "·连接中");
-            String exit = lastExitIp != null ? lastExitIp : panelExitIp;
+            // 与状态卡同口径: 直连不拿面板家宽出口顶替实际出口
+            String exitText = serverExitText(serverCurrent, lastExitIp, panelExitIp, exitReadFailed);
             nodeExit = serverCurrent.name + " · " + serverCurrent.proto + "/" + serverCurrent.port
-                    + "，出口 " + (exit != null && !exit.isEmpty() ? exit : "待回读")
-                    + (exitCurrent != null && !exitCurrent.optString("country_code").isEmpty()
+                    + "，" + exitText
+                    + (!serverCurrent.directExit() && exitCurrent != null && !exitCurrent.optString("country_code").isEmpty()
                         ? "（" + countryCnCode(exitCurrent.optString("country_code"), exitCurrent.optString("country")) + "）" : "");
         } else if (current != null) {
             mode = "免费连接·" + (connMode == 1 ? "WARP链式" : "直连") + (connected ? "·已连接" : "·连接中");
@@ -1491,7 +1516,8 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
     }
     String httpGetTun(String url, int timeoutMs) throws Exception {
         android.net.Network vpn = vpnNetwork();
-        HttpURLConnection c = (HttpURLConnection) (vpn != null ? vpn.openConnection(new URL(url)) : new URL(url).openConnection());
+        if (vpn == null) throw new java.io.IOException("未找到VPN网络, 不走物理路径冒充隧道出口");
+        HttpURLConnection c = (HttpURLConnection) vpn.openConnection(new URL(url));
         c.setConnectTimeout(timeoutMs); c.setReadTimeout(timeoutMs + 10000); c.setRequestProperty("User-Agent", "LaobingHomeIP/0.1");
         StringBuilder sb = new StringBuilder();
         try (BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream(), StandardCharsets.UTF_8))) {
@@ -1501,6 +1527,28 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
     static boolean isEperm(Throwable e) { String m = String.valueOf(e); return m.contains("EPERM") || m.contains("Operation not permitted"); }
     String probeExit() { for (String u : PROBE_URLS) { try { String ip = httpGetTun(u, 4000).trim();
         if (ip.matches("[0-9.]+")) return ip; } catch (Exception e) { if (isEperm(e)) probeEperm = true; } } return null; }
+    // 服务器模式真回读: 本App被排除出TUN, 绑VPN网络必EPERM; 改经自家mihomo混合口
+    // 127.0.0.1:17893(HTTP代理)请求IP查询源, 出站走当前节点, 拿到的就是实际出口
+    // (直连=服务器IP, 家宽=家宽出口)。localhost不进TUN, 不触发EPERM。
+    String probeExitViaProxy() {
+        java.net.Proxy proxy = new java.net.Proxy(java.net.Proxy.Type.HTTP,
+            new java.net.InetSocketAddress("127.0.0.1", 17893));
+        for (String u : PROBE_URLS) { try {
+            HttpURLConnection c = (HttpURLConnection) new URL(u).openConnection(proxy);
+            c.setConnectTimeout(4000); c.setReadTimeout(6000);
+            c.setRequestProperty("User-Agent", "LaobingHomeIP/0.1");
+            String ip;
+            try (BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream(), StandardCharsets.UTF_8))) {
+                ip = r.readLine();
+            }
+            if (ip != null && ip.trim().matches("[0-9.]+")) return ip.trim();
+        } catch (Exception ignored) {} }
+        return null;
+    }
+    String probeExitRouted() {
+        if (connMode == 2) { String ip = probeExitViaProxy(); if (ip != null) return ip; }
+        return probeExit(); // 免费模式无本地代理代表最终出口, 只能绑VPN网络(EPERM则无法判定)
+    }
     String probeExitPhysical() { for (String u : PROBE_URLS) { try { // v0.5.5 不绑定的物理路径, 只作参考标注
         HttpURLConnection c = (HttpURLConnection) new URL(u).openConnection();
         c.setConnectTimeout(4000); c.setReadTimeout(6000);
@@ -1513,9 +1561,10 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
             while (connected && gen == heartbeatGen) {
                 try { Thread.sleep(10000); } catch (InterruptedException e) { return; }
                 if (!connected || gen != heartbeatGen) return;
-                probeEperm = false; String ip = probeExit(); // 三源任一通即活, 防单站被墙/限流误判
-                if (ip == null && probeEperm) { if (!epermLogged) { epermLogged = true; log("保活探活无法判定（绑VPN网络EPERM，本App已排除出TUN），不判死不换台；出口请浏览器核对（后续同类不再刷屏）"); } fails = 0; continue; }
-                if (ip != null) { if (fails > 0) log("保活探活恢复, 出口 " + ip); fails = 0; lastExitIp = ip; ConnState.setExit(ip);
+                probeEperm = false; String ip = probeExitRouted(); // 服务器走本地混合口真回读, 免费绑VPN网络, 防单站被墙/限流误判
+                if (ip == null && probeEperm) { exitReadFailed = true; runOnUiThread(this::updateCard);
+                    if (!epermLogged) { epermLogged = true; log("保活探活无法判定（绑VPN网络EPERM，本App已排除出TUN），不判死不换台；出口请浏览器核对（后续同类不再刷屏）"); } fails = 0; continue; }
+                if (ip != null) { if (fails > 0) log("保活探活恢复, 出口 " + ip); fails = 0; lastExitIp = ip; exitReadFailed = false; ConnState.setExit(ip);
                     runOnUiThread(() -> { exitView.setVisibility(View.VISIBLE); exitView.setText("出口 IP：" + ip); }); }
                 else { log("保活探活失败 x" + (++fails) + "/3（三源全不通才计数）");
                     if (fails >= 3 && connected && gen == heartbeatGen && !manualStop) {
@@ -1611,26 +1660,307 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
         });
     }
     void checkExit() {
+        final int gen0 = connGen, sgen0 = serverGen, mode0 = connMode;
         pool.execute(() -> {
-            try { probeEperm = false; String ip = probeExit(); if (ip == null) {
-                String phys = probeExitPhysical();
-                log("出口 IP 回读无法判定（" + (probeEperm ? "绑VPN网络EPERM" : "绑VPN网络三源全不通") + "）"
-                    + (phys != null ? "；物理路径参考出口 " + phys + "（本App已排除出TUN，这是直连出口、不是隧道出口，仅作参考）" : "")
-                    + "；出口请浏览器核对（节点 "+(current!=null?current.ip:"—")+"，NAT出口可能与节点IP不同，以浏览器为准）");
-                if (connMode == 2) runOnUiThread(this::updateCard); // v0.5.8 服务器回读失败显示面板出口/待回读, 不留空白
-                else { Node cur0 = current; if (cur0 != null)
-                    runOnUiThread(() -> { exitView.setVisibility(View.VISIBLE); exitView.setText("节点IP：" + cur0.ip + "（出口NAT可能不同）"); }); }
-                return; }
+            try {
+                String ip = null;
+                for (int attempt = 0; attempt < 3 && ip == null; attempt++) {
+                    if (attempt > 0) Thread.sleep(attempt == 1 ? 3000 : 6000); // 连接后延迟重试
+                    if (!connected || connMode != mode0 || connGen != gen0 || serverGen != sgen0) return;
+                    probeEperm = false; ip = probeExitRouted();
+                }
+                if (!connected || connMode != mode0) return;
+                if (ip == null) {
+                    exitReadFailed = true;
+                    String phys = probeExitPhysical();
+                    log("出口 IP 回读无法判定（" + (connMode == 2 ? "本地混合口三源全不通" : probeEperm ? "绑VPN网络EPERM" : "绑VPN网络三源全不通") + "，已重试3次）"
+                        + (phys != null ? "；物理路径参考出口 " + phys + "（本App已排除出TUN，这是直连出口、不是隧道出口，仅作参考）" : "")
+                        + "；出口请浏览器核对（节点 "+(current!=null?current.ip:"—")+"，NAT出口可能与节点IP不同，以浏览器为准）");
+                    runOnUiThread(this::updateCard);
+                    return;
+                }
                 Node cur = current;
                 if (cur != null && connMode != 2 && !ip.equals(cur.ip))
                     log("出口 IP 回读：" + ip + "，节点 " + cur.ip + "（" + countryCn(cur) + "）"
                         + (dataPlaneOk ? " ⚠ 数据面通但出口非节点IP，疑未套上家宽/回读走直连"
                            : "（VPNGate NAT出口与节点IP不同属正常，以浏览器查到的出口为准）"));
                 else log("出口 IP 回读：" + ip + (cur != null && connMode != 2 ? " ✓ 与家宽节点一致" : ""));
-                lastExitIp = ip; ConnState.setExit(ip);
-                runOnUiThread(() -> { exitView.setVisibility(View.VISIBLE); exitView.setText("出口 IP：" + ip); }); }
-            catch (Exception ignored) {}
+                lastExitIp = ip; exitReadFailed = false; ConnState.setExit(ip);
+                final String ipF = ip;
+                runOnUiThread(() -> { exitView.setVisibility(View.VISIBLE); exitView.setText("出口 IP：" + ipF); });
+            } catch (Exception ignored) {}
         });
+    }
+
+    // ===== v0.6.9 内测 克隆改优选 / v0.6.10 记住橙云域名+一键8条+写回面板 =====
+    String rememberedCfDomain(Srv v) { // 按组记住, 更新订阅/重启都在
+        if (v == null) return "";
+        return getPreferences(MODE_PRIVATE)
+            .getString(Server.cfDomainKey(v.kind, v.url, v.raw), "");
+    }
+    String[] panelBaseTokenOf(Srv v) { // 与换出口同一套提取, 按指定组取(防异步期间切组串台)
+        if (v == null || v.url == null) return null;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+            .compile("^(https?://[^/]+)/s/([A-Za-z0-9_-]{16,64})").matcher(v.url.trim());
+        return m.find() ? new String[]{m.group(1), m.group(2)} : null;
+    }
+    /** 克隆成功后调用: 先记本机(按组), 自家配对组再异步写回面板。
+     *  写回失败不挡克隆, 明说; 导入组只记本机。域名进日志一律打码。 */
+    void rememberCfDomainAndWriteBack(Srv v, String domain) {
+        String dom = Server.normalizeDomain(domain);
+        if (v == null || !Server.validHost(dom)) return;
+        String key = Server.cfDomainKey(v.kind, v.url, v.raw);
+        SharedPreferences sp = getPreferences(MODE_PRIVATE);
+        String prev = sp.getString(key, "");
+        boolean synced = sp.getBoolean(key + "_synced", false);
+        boolean changed = !dom.equals(Server.normalizeDomain(prev));
+        if (changed) sp.edit().putString(key, dom).putBoolean(key + "_synced", false).apply();
+        log("[克隆改优选] 橙云域名" + (changed ? "已记住本机" : "本机已记住")
+            + "（" + Server.maskDomain(dom) + "）");
+        if ("import".equals(v.kind)) {
+            if (changed) log("[克隆改优选] 这一组是导入的，橙云域名只记在这台手机里");
+            return;
+        }
+        if (!Server.shouldWriteBack(v.kind, prev, dom, synced)) return; // 没改且已写回过
+        String[] bt = panelBaseTokenOf(v);
+        if (bt == null) {
+            log("[克隆改优选] 已记住本机，写回面板失败（" + Server.maskDomain(dom)
+                + "，这一组不是面板订阅链接）克隆不受影响");
+            runOnUiThread(() -> toast("已记住本机，写回面板失败，克隆不受影响"));
+            return;
+        }
+        pool.execute(() -> {
+            try {
+                JSONObject r = new JSONObject(httpPanel("POST",
+                    bt[0] + "/app/" + bt[1] + "/cf-domain",
+                    new JSONObject().put("domain", dom).toString()));
+                if (!r.optBoolean("ok")) throw new Exception("面板没确认");
+                SharedPreferences sp2 = getPreferences(MODE_PRIVATE);
+                if (dom.equals(Server.normalizeDomain(sp2.getString(key, ""))))
+                    sp2.edit().putBoolean(key + "_synced", true).apply();
+                log("[克隆改优选] 橙云域名已写回面板（" + Server.maskDomain(dom) + "）");
+            } catch (Exception e) {
+                String msg = e.getMessage() == null ? "" : e.getMessage();
+                java.util.regex.Matcher hm = java.util.regex.Pattern
+                    .compile("HTTP (\\d+)").matcher(msg);
+                String why = hm.find() ? "HTTP " + hm.group(1) : e.getClass().getSimpleName();
+                log("[克隆改优选] 已记住本机，写回面板失败（" + Server.maskDomain(dom)
+                    + "，" + why + "）克隆不受影响，下次克隆会再试");
+                runOnUiThread(() -> toast("已记住本机，写回面板失败，克隆不受影响"));
+            }
+        });
+    }
+    int addClones(List<Server.SubNode> clones) { // 同名加序号防串台, 返回实际加入数
+        synchronized (subNodes) {
+            java.util.Set<String> taken = new java.util.HashSet<>();
+            for (Server.SubNode n : subNodes) taken.add(n.name);
+            for (Server.SubNode c : clones) {
+                String base = c.name; int k = 2;
+                while (taken.contains(c.name)) {
+                    c.name = base + " (" + k++ + ")";
+                    c.yamlBlock = c.yamlBlock.replaceFirst("(?m)^name:.*$",
+                        "name: " + Server.q(c.name)); }
+                taken.add(c.name); subNodes.add(c);
+            }
+        }
+        return clones.size();
+    }
+    void cloneDialog(Server.SubNode src) {
+        if (!Server.canClonePreferred(src)) {
+            toast("这个节点套不了 Cloudflare，只有 VMess 和 VLESS HTTPUpgrade 能克隆改优选"); return; }
+        final Srv v = activeServer();
+        LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(8), dp(18), 0);
+        box.addView(tv("复制「" + src.name + "」，只换入口，出口还是你的服务器。端口自动带好（VMess 2086 / HTTPUpgrade 2087），原来的账号信息不变。", 13, Color.DKGRAY));
+        box.addView(tv("入口地址（老兵优选 lb1–lb8，或手填）", 13, Color.DKGRAY));
+        Spinner sp = new Spinner(this);
+        String[] opts = new String[Server.PREFERRED_HOSTS.length + 1];
+        System.arraycopy(Server.PREFERRED_HOSTS, 0, opts, 0, Server.PREFERRED_HOSTS.length);
+        opts[opts.length - 1] = "手填…";
+        sp.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, opts));
+        box.addView(sp);
+        EditText custom = new EditText(this); custom.setSingleLine(true);
+        custom.setHint("手填入口域名（选了手填才用）"); custom.setVisibility(View.GONE);
+        box.addView(custom);
+        sp.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            public void onItemSelected(AdapterView<?> p, View vw, int i, long id) {
+                custom.setVisibility(i == opts.length - 1 ? View.VISIBLE : View.GONE); }
+            public void onNothingSelected(AdapterView<?> p) {} });
+        // v0.6.11-beta 入口预选跟随源节点: lb 源选回原 lb、手填克隆选回手填
+        // 并带原地址、普通直连源默认 lb1(此前不设选中值恒显 lb1)
+        int preselect = Server.clonePreselectIndex(src);
+        custom.setText(Server.clonePreselectCustom(src));
+        custom.setVisibility(preselect == opts.length - 1 ? View.VISIBLE : View.GONE);
+        sp.setSelection(preselect);
+        box.addView(tv("你的橙云域名（只填一次，之后自动记住）", 14, Color.DKGRAY));
+        EditText hostEt = new EditText(this); hostEt.setSingleLine(true);
+        hostEt.setHint("例如 cf.你的域名");
+        // 预填优先级: 源节点自带 > 本机按组记住 > 空
+        hostEt.setText(Server.prefillDomain(Server.yamlHost(src), rememberedCfDomain(v)));
+        box.addView(hostEt);
+        box.addView(tv("就是你在 Cloudflare 里开了橙色云朵的那个域名。填一次就行，这一组下次克隆会自动带出来，改了也会记住新的。"
+            + (v != null && "import".equals(v.kind)
+                ? "这一组是导入的，只记在这台手机里。"
+                : "自家服务器还会同步回面板。"), 12, Color.GRAY));
+        Button batchBtn = btn("一键生成优选 lb1–lb8（8条）");
+        box.addView(batchBtn);
+        box.addView(tv("已有的自动跳过，不会重复。生成后点列表上方「测速」，测完快的自动排前面。", 12, Color.GRAY));
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        scroll.addView(box); // 小屏/横屏弹窗内容可滚, 一键按钮不被裁
+        AlertDialog dlg = new AlertDialog.Builder(this).setTitle("克隆改优选").setView(scroll)
+            .setPositiveButton("存成新节点", null).setNegativeButton("取消", null).create();
+        dlg.show();
+        // 校验不过不关弹窗, 改完接着点
+        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(x -> {
+            String dom = Server.normalizeDomain(hostEt.getText().toString());
+            if (dom.isEmpty()) { toast("先填你的橙云域名（只填一次，之后自动记住）"); return; }
+            String addr = sp.getSelectedItemPosition() == opts.length - 1
+                ? custom.getText().toString() : opts[sp.getSelectedItemPosition()];
+            String[] err = {""};
+            Server.SubNode c = Server.clonePreferred(src, addr, dom, err);
+            if (c == null) { toast(err[0]); return; }
+            addClones(java.util.Collections.singletonList(c));
+            persistClones(); renderServer();
+            toast("✅ 已克隆「" + c.name + "」，在列表里测速连接");
+            log("[克隆改优选] 已存新节点 " + c.name + " 入口 " + c.server + ":" + c.port
+                + " 橙云域名 " + Server.maskDomain(dom));
+            rememberCfDomainAndWriteBack(v, dom);
+            dlg.dismiss();
+        });
+        batchBtn.setOnClickListener(x -> {
+            String dom = Server.normalizeDomain(hostEt.getText().toString());
+            if (dom.isEmpty()) { toast("先填你的橙云域名，填好才能一键生成8条"); return; }
+            if (!Server.validHost(dom)) {
+                toast("橙云域名不对，填你自己在 Cloudflare 开了橙色云朵的那个域名"); return; }
+            List<Server.SubNode> snap;
+            synchronized (subNodes) { snap = new ArrayList<>(subNodes); }
+            List<String> missing = Server.missingPreferredAddresses(snap, src, dom);
+            if (missing.isEmpty()) {
+                toast("lb1–lb8 都已经有了，不重复生成");
+                rememberCfDomainAndWriteBack(v, dom);
+                dlg.dismiss(); return;
+            }
+            List<Server.SubNode> made = new ArrayList<>();
+            for (String addr : missing) {
+                String[] err = {""};
+                Server.SubNode c = Server.clonePreferred(src, addr, dom, err);
+                if (c != null) made.add(c);
+            }
+            if (made.isEmpty()) { toast("生成失败，检查橙云域名再试"); return; }
+            addClones(made); persistClones(); renderServer();
+            int skipped = Server.PREFERRED_HOSTS.length - made.size();
+            toast("✅ 已生成 " + made.size() + " 条优选"
+                + (skipped > 0 ? "（跳过已有的 " + skipped + " 条）" : "")
+                + "，点「测速」快的排前面");
+            log("[克隆改优选] 一键生成 " + made.size() + " 条，跳过已有 " + skipped
+                + " 条，橙云域名 " + Server.maskDomain(dom));
+            rememberCfDomainAndWriteBack(v, dom);
+            dlg.dismiss();
+        });
+    }
+    void persistClones() { // 克隆节点单独存, 更新订阅/切台不丢
+        Srv v = activeServer(); if (v == null) return;
+        try { org.json.JSONArray arr = new org.json.JSONArray();
+            synchronized (subNodes) { for (Server.SubNode n : subNodes) if (n.cloned)
+                arr.put(new JSONObject().put("name", n.name).put("proto", n.proto)
+                    .put("server", n.server).put("port", n.port).put("yaml", n.yamlBlock)); }
+            v.clones = arr.toString(); saveServers();
+        } catch (Exception ignored) {}
+    }
+    List<Server.SubNode> withClones(Srv v, List<Server.SubNode> got) {
+        List<Server.SubNode> clones = new ArrayList<>();
+        if (v != null && v.clones != null && !v.clones.isEmpty()) {
+            try { org.json.JSONArray arr = new org.json.JSONArray(v.clones);
+                for (int i = 0; i < arr.length(); i++) { JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    Server.SubNode c = new Server.SubNode();
+                    c.name = o.optString("name"); c.proto = o.optString("proto");
+                    c.server = o.optString("server"); c.port = o.optInt("port");
+                    c.yamlBlock = o.optString("yaml"); c.cloned = true; clones.add(c); }
+            } catch (Exception ignored) {}
+        }
+        return Server.mergeClones(got, clones);
+    }
+
+    // ===== v0.6.11-beta 删除节点(克隆真删 / 订阅行本机隐藏+恢复) =====
+    List<String> hiddenKeys(Srv v) { return Server.decodeHiddenKeys(v == null ? "" : v.hidden); }
+    /** 订阅节点先过滤本机已删除(墓碑), 再拼克隆行。所有填充列表的路径都走这里,
+     *  更新订阅/切组/重启都不会把删掉的订阅行带回来; 测速/一键只看显示列表, 自动跳过。 */
+    List<Server.SubNode> visibleWithClones(Srv v, List<Server.SubNode> got) {
+        return withClones(v, Server.visibleNodes(got, hiddenKeys(v)));
+    }
+    void nodeMenu(Server.SubNode n) { // 长按菜单
+        boolean canClone = Server.canClonePreferred(n);
+        String[] items = canClone
+            ? new String[]{"克隆改优选", "删除这个节点"}
+            : new String[]{"删除这个节点"};
+        new AlertDialog.Builder(this).setTitle(n.name).setItems(items, (d, w) -> {
+            if (canClone && w == 0) cloneDialog(n); else confirmDeleteNode(n);
+        }).show();
+    }
+    void confirmDeleteNode(Server.SubNode n) {
+        String blocked = Server.deleteBlockedReason(n, serverCurrent, autoBusy || serverTesting);
+        if (!blocked.isEmpty()) { toast(blocked); log("[删除节点] 拦下删除 " + n.name + "：" + blocked); return; }
+        new AlertDialog.Builder(this).setTitle("删除「" + n.name + "」？")
+            .setMessage(n.cloned
+                ? "这是你克隆出来的本地节点，删掉就真没了，更新订阅也不会回来。想再要可以重新克隆。"
+                : "只在这台手机上删掉，面板/订阅里还在，更新订阅也不会回来。删错了可以点列表上方「恢复已删除节点」找回。")
+            .setPositiveButton("删除", (d, w) -> deleteNode(n))
+            .setNegativeButton("取消", null).show();
+    }
+    void deleteNode(Server.SubNode n) {
+        Srv v = activeServer(); if (v == null) return;
+        String blocked = Server.deleteBlockedReason(n, serverCurrent, autoBusy || serverTesting);
+        if (!blocked.isEmpty()) { toast(blocked); return; } // 确认期间状态变了再拦一次
+        synchronized (subNodes) { subNodes.remove(n); }
+        if (n.cloned) { // 克隆行真删除: 重写克隆存档, 更新订阅不回来
+            persistClones();
+            log("[删除节点] 已真删除克隆节点 " + n.name + "（" + n.proto + " " + n.server + ":" + n.port + "）");
+            toast("已删除「" + n.name + "」");
+        } else { // 订阅行本机隐藏: 墓碑持久化, 更新订阅不复活
+            v.hidden = Server.encodeHiddenKeys(Server.addHiddenKey(hiddenKeys(v), n));
+            saveServers();
+            log("[删除节点] 已在本机删除 " + n.name + "（" + n.proto + " " + n.server + ":" + n.port
+                + "），面板/订阅里还在，更新订阅不回来；本组已删除 " + hiddenKeys(v).size() + " 条");
+            toast("已删除「" + n.name + "」（只在本机，面板/订阅里还在）");
+        }
+        renderServer(); renderServerBar();
+    }
+    void restoreHiddenDialog() { // 逐条恢复 + 全部恢复: 误删一条不用全回来, 删了一批也能一键找回
+        Srv v = activeServer(); if (v == null) return;
+        List<String> keys = hiddenKeys(v);
+        if (keys.isEmpty()) { toast("这一组没有已删除的节点"); return; }
+        String[] labels = new String[keys.size()];
+        for (int i = 0; i < keys.size(); i++) labels[i] = Server.hiddenLabel(keys.get(i));
+        new AlertDialog.Builder(this).setTitle("恢复已删除节点（" + keys.size() + "条）")
+            .setMessage("点一条恢复一条，或点下面「全部恢复」。恢复后回到列表最后，点测速重新排序。")
+            .setItems(labels, (d, w) -> restoreHidden(v,
+                java.util.Collections.singletonList(keys.get(w))))
+            .setPositiveButton("全部恢复", (d, w) -> restoreHidden(v, keys))
+            .setNegativeButton("取消", null).show();
+    }
+    void restoreHidden(Srv v, List<String> keysToRestore) {
+        if (v != activeServer()) { toast("已经切到别的组了，重新打开恢复入口"); return; }
+        List<String> keys = hiddenKeys(v);
+        keys.removeAll(keysToRestore);
+        v.hidden = Server.encodeHiddenKeys(keys);
+        saveServers();
+        java.util.Set<String> present = new java.util.HashSet<>();
+        synchronized (subNodes) { for (Server.SubNode n : subNodes) present.add(Server.nodeKey(n)); }
+        int restored = 0;
+        synchronized (subNodes) {
+            for (Server.SubNode n : Server.parseSubscription(v.raw))
+                if (keysToRestore.contains(Server.nodeKey(n)) && !present.contains(Server.nodeKey(n))) {
+                    subNodes.add(n); restored++; }
+        }
+        renderServer(); renderServerBar();
+        if (restored > 0) {
+            log("[删除节点] 已恢复 " + restored + " 条到列表，本组还剩已删除 " + keys.size() + " 条");
+            toast("已恢复 " + restored + " 条，在列表最后，点测速重新排序");
+        } else {
+            log("[删除节点] 要恢复的节点订阅里已经没有了，只清掉删除记录，本组还剩 " + keys.size() + " 条");
+            toast("订阅里已经没有这条了，只清掉了删除记录");
+        }
     }
 
     // ===== v0.4.0 服务器配对 =====
@@ -1644,9 +1974,14 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
         }
         serverAdapter.clear();
         for (Server.SubNode n : snap)
-            serverAdapter.add((n == serverCurrent && serverConnected ? "● 已连接（点我断开） "
+            serverAdapter.add((Server.canClonePreferred(n) ? "（长按克隆/删除）" : "（长按删除）") + (n == serverCurrent && serverConnected ? "● 已连接（点我断开） "
                 : n.unreachable() ? "⚪ 当前网络不通（仍可手动点） " : "👉 点我连接 ") + n.label());
-        serverAdapter.notifyDataSetChanged(); });
+        serverAdapter.notifyDataSetChanged();
+        if (restoreBtn != null) { // v0.6.11-beta 当前组有已删除才显示恢复入口+条数
+            int hiddenN = hiddenKeys(activeServer()).size();
+            restoreBtn.setVisibility(hiddenN > 0 ? View.VISIBLE : View.GONE);
+            if (hiddenN > 0) restoreBtn.setText("↩ 恢复已删除节点（" + hiddenN + "条）");
+        } });
         updateAutoBtn(); } // v0.4.9 大按钮状态随连接状态同步
     // ===== v0.4.8 多服务器配对 =====
     Srv activeServer() { return activeSrv >= 0 && activeSrv < servers.size() ? servers.get(activeSrv) : null; }
@@ -1667,7 +2002,7 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
         try {
             org.json.JSONArray arr = new org.json.JSONArray();
             for (Srv v : servers) arr.put(new JSONObject()
-                .put("name", v.name).put("url", v.url).put("raw", v.raw).put("exit", v.exitCache).put("kind", v.kind));
+                .put("name", v.name).put("url", v.url).put("raw", v.raw).put("exit", v.exitCache).put("kind", v.kind).put("clones", v.clones).put("hidden", v.hidden));
             getPreferences(MODE_PRIVATE).edit()
                 .putString("servers_v2", arr.toString()).putInt("servers_active", activeSrv).apply();
         } catch (Exception ignored) {}
@@ -1677,7 +2012,8 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
         for (int i = 0; i < servers.size(); i++) {
             Srv v = servers.get(i); final int idx = i;
             boolean isConn = serverConnected && v.name.equals(connectedSrvName);
-            Button b = btn((isConn ? "🟢 " : "import".equals(v.kind) ? "📥 " : "🏠 ") + v.name + " " + Server.parseSubscription(v.raw).size());
+            Button b = btn((isConn ? "🟢 " : "import".equals(v.kind) ? "📥 " : "🏠 ") + v.name + " "
+                + visibleWithClones(v, Server.parseSubscription(v.raw)).size()); // v0.6.11-beta 计数=实际显示(扣已删除, 含克隆)
             b.setSingleLine(true); b.setTextSize(14);
             if (i == activeSrv) { b.setBackgroundColor(Color.rgb(21,101,192)); b.setTextColor(Color.WHITE); }
             b.setOnClickListener(x -> switchServer(idx));
@@ -1742,7 +2078,7 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
     void applyServer(Srv v) { // 把某台的节点/出口装进界面
         runOnUiThread(() -> serverInput.setText(v.url));
         List<Server.SubNode> got = Server.parseSubscription(v.raw);
-        synchronized (subNodes) { subNodes.clear(); subNodes.addAll(got); }
+        synchronized (subNodes) { subNodes.clear(); subNodes.addAll(visibleWithClones(v, got)); }
         renderServer(); renderServerBar();
         if (!got.isEmpty() && "import".equals(v.kind)) { collapsePairing();
             runOnUiThread(() -> exitPane.setVisibility(View.GONE)); } // 导入组无换出口
@@ -1765,7 +2101,7 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
                 for (int i = 0; i < arr.length(); i++) { JSONObject o = arr.optJSONObject(i);
                     if (o == null) continue; Srv v = new Srv();
                     v.name = o.optString("name"); v.url = o.optString("url");
-                    v.raw = o.optString("raw"); v.exitCache = o.optString("exit"); v.kind = o.optString("kind", "pair");
+                    v.raw = o.optString("raw"); v.exitCache = o.optString("exit"); v.kind = o.optString("kind", "pair"); v.clones = o.optString("clones"); v.hidden = o.optString("hidden");
                     if (!v.raw.isEmpty() || !v.url.isEmpty()) servers.add(v); }
             } catch (Exception ignored) {}
         }
@@ -1826,7 +2162,7 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
         Srv v = new Srv(); v.kind = "import"; v.name = name; v.url = url; v.raw = raw;
         servers.add(v); activeSrv = servers.size() - 1; addingServer = false;
         saveServers();
-        synchronized (subNodes) { subNodes.clear(); subNodes.addAll(got); }
+        synchronized (subNodes) { subNodes.clear(); subNodes.addAll(visibleWithClones(v, got)); }
         renderServer(); renderServerBar(); collapsePairing();
         runOnUiThread(() -> exitPane.setVisibility(View.GONE));
         if (importInput != null) importInput.setText("");
@@ -1870,7 +2206,7 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
                 }
                 List<Server.SubNode> got = Server.parseSubscription(body);
                 if (got.isEmpty()) throw new Exception("订阅内容没解析出节点");
-                int oldN = Server.parseSubscription(v.raw).size();
+                int oldN = visibleWithClones(v, Server.parseSubscription(v.raw)).size(); // v0.6.11-beta 计数=实际显示
                 // 同名节点保留测速结果
                 java.util.Map<String, Server.SubNode> old = new java.util.HashMap<>();
                 synchronized (subNodes) { for (Server.SubNode n : subNodes) old.put(n.name, n); }
@@ -1878,12 +2214,14 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
                     if (o != null && idx == activeSrv) { n.latency = o.latency; n.latencyKind = o.latencyKind;
                         n.handshakeMs = o.handshakeMs; n.tested = o.tested; n.delayErr = o.delayErr; n.handshakeErr = o.handshakeErr; } }
                 v.raw = body; saveServers();
-                log("[更新订阅] " + v.name + " 更新成功: " + oldN + " → " + got.size() + " 个节点");
+                int newN = visibleWithClones(v, got).size();
+                log("[更新订阅] " + v.name + " 更新成功: 显示 " + oldN + " → " + newN + " 个节点"
+                    + (hiddenKeys(v).isEmpty() ? "" : "（本机已删除 " + hiddenKeys(v).size() + " 条不回来）"));
                 runOnUiThread(() -> {
-                    if (idx == activeSrv) { synchronized (subNodes) { subNodes.clear(); subNodes.addAll(got); }
+                    if (idx == activeSrv) { synchronized (subNodes) { subNodes.clear(); subNodes.addAll(visibleWithClones(v, got)); }
                         renderServer(); }
                     renderServerBar();
-                    if (announce) toast(v.name + " 已更新：" + oldN + " → " + got.size() + " 个节点");
+                    if (announce) toast(v.name + " 已更新：" + oldN + " → " + newN + " 个节点");
                 });
             } catch (Exception e) {
                 log("[更新订阅] " + v.name + " 更新失败，旧节点保留没动: " + e);
@@ -1950,9 +2288,9 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
         saveServers();
         // 兼容旧键(其它路径兜底)
         getPreferences(MODE_PRIVATE).edit().putString("server", url).putString("server_sub_raw", raw).apply();
-        synchronized (subNodes) { subNodes.clear(); subNodes.addAll(got); }
+        synchronized (subNodes) { subNodes.clear(); subNodes.addAll(visibleWithClones(v, got)); }
         renderServer(); renderServerBar();
-        status.setText("状态：[服务器配对] " + v.name + " 已配对 " + got.size() + " 个节点，测速中…");
+        status.setText("状态：[服务器配对] " + v.name + " 已配对 " + visibleWithClones(v, got).size() + " 个节点，测速中…");
         collapsePairing(); refreshExitPane(); serverSpeedTest();
     }
     String protoSummary(List<Server.SubNode> got) {
@@ -2222,6 +2560,8 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
             homeAutoBtn.setAlpha(homeAutoBtn.isEnabled() ? 1f : 0.45f);
             homeAutoBtn.setText(autoBusy && autoHomeOnly ? "⏳ 选最快家宽中…（点我断开）"
                 : serverConnected ? "断开" : "🏠 一键连最快（家宽）");
+            // 已连接时两按钮同为断开, 只留红色一个: 真机截图双按钮上下压叠文字被切
+            homeAutoBtn.setVisibility(serverConnected && !autoBusy ? View.GONE : View.VISIBLE);
         } }); }
     void onAutoBtn() {
         if (autoBusy || serverConnected || serverCurrent != null) {
@@ -2377,7 +2717,7 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
         handler.removeCallbacksAndMessages(null); stopOvpn(true); closeForwarder();
         stopWarp("发起服务器连接"); // v0.6.4
         if (probeProc != null) { probeProc.destroy(); probeProc = null; }
-        manualStop = false; connMode = 2; serverCurrent = n; serverConnected = false; connected = false; current = null; lastExitIp = null; // v0.5.8 清免费连接残留, 出口等回读/面板值
+        manualStop = false; connMode = 2; serverCurrent = n; serverConnected = false; connected = false; current = null; lastExitIp = null; exitReadFailed = false; // v0.5.8 清免费连接残留, 出口等回读/面板值
         Srv asv = activeServer(); connectedSrvName = asv != null ? asv.name : null; renderServerBar();
         final int gen = ++serverGen;
         Srv bsv = activeServer();
@@ -2435,7 +2775,7 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
         stopServer(why);
         log(why);
         try { if (wakeLock != null && wakeLock.isHeld()) wakeLock.release(); } catch (Throwable ignored) {}
-        current = null; connMode = 0; lastExitIp = null; ConnState.clearAll(); status.setText("状态：已断开"); updateCard();
+        current = null; connMode = 0; lastExitIp = null; exitReadFailed = false; ConnState.clearAll(); status.setText("状态：已断开"); updateCard();
         updateAutoBtn(); // v0.5.9 断开后按当前Tab显示面板出口或隐藏出口位, 不再显示—
     }
     // ===== v0.4.2 出口节点：订阅链接 /s/<令牌> 同源派生面板接口 =====
@@ -2619,7 +2959,9 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
         Srv a = activeServer(); if (a != null) { a.exitCache = d.toString(); saveServers(); } // v0.4.8 出口缓存随台保存
         JSONObject cur = d.optJSONObject("current");
         if (cur != null && !cur.optString("exit_ip").isEmpty()) { // v0.5.8 面板当前出口供状态卡兜底显示; 出口变了清旧回读防显示旧IP
-            if (!cur.optString("exit_ip").equals(panelExitIp)) lastExitIp = null;
+            // 直连实际出口与面板家宽出口无关, 面板变化不许清掉直连回读真值
+            if (!cur.optString("exit_ip").equals(panelExitIp)
+                    && !(serverCurrent != null && serverCurrent.directExit())) lastExitIp = null;
             panelExitIp = cur.optString("exit_ip"); }
         org.json.JSONArray countries = d.optJSONArray("countries");
         org.json.JSONArray nodes = d.optJSONArray("nodes");

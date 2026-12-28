@@ -27,6 +27,7 @@ class Server {
         // v0.4.9 一键连接: 握手整圈(delay API)落字段, TCP/UDP同口径可比;
         // tested=本轮测速已出结果, 握手不通标灰「当前网络不通」仍可手动点
         long handshakeMs = -1; String handshakeErr = ""; boolean tested = false;
+        boolean cloned = false; // v0.6.9 内测 克隆改优选节点, 更新订阅保留
         boolean isUdp() { String p = proto == null ? "" : proto.toLowerCase(Locale.US);
             return p.contains("hysteria") || p.contains("hy2") || p.contains("tuic"); }
         boolean unreachable() { return tested && handshakeMs < 0; }
@@ -164,6 +165,215 @@ class Server {
                 n.name = nn; }
         }
         return in;
+    }
+
+    /** v0.6.9 内测 克隆改优选: 只对能套 Cloudflare 的 VMess-WS 与
+     *  VLESS HTTPUpgrade 显示。复制节点, 只改入口地址(lb1–lb8/手填)、
+     *  Host/SNI(用户自己的橙云域名)、端口(VMess 2086/HTTPUpgrade 2087);
+     *  UUID、路径等凭据原样保留。优选只换入口, 出口仍是源站。 */
+    static final String[] PREFERRED_HOSTS = {
+        "lb1.nishuonishuo.ccwu.cc", "lb2.nishuonishuo.ccwu.cc",
+        "lb3.nishuonishuo.ccwu.cc", "lb4.nishuonishuo.ccwu.cc",
+        "lb5.nishuonishuo.ccwu.cc", "lb6.nishuonishuo.ccwu.cc",
+        "lb7.nishuonishuo.ccwu.cc", "lb8.nishuonishuo.ccwu.cc" };
+    /** v0.6.11-beta 克隆弹窗入口预选(Spinner下标, 末位=PREFERRED_HOSTS.length
+     *  即「手填…」): 源地址是 lb1–lb8 就预选那一条; 源是手填克隆(非 lb)
+     *  预选手填; 普通直连源(非克隆、地址非 lb)默认 lb1。 */
+    static int clonePreselectIndex(SubNode src) {
+        if (src == null) return 0;
+        String addr = normalizeDomain(src.server);
+        for (int i = 0; i < PREFERRED_HOSTS.length; i++)
+            if (PREFERRED_HOSTS[i].equals(addr)) return i;
+        if (src.cloned && validHost(addr)) return PREFERRED_HOSTS.length;
+        return 0;
+    }
+    /** 预选手填时要带出的原入口地址, 其余情况为空。 */
+    static String clonePreselectCustom(SubNode src) {
+        return clonePreselectIndex(src) == PREFERRED_HOSTS.length
+            ? normalizeDomain(src.server) : "";
+    }
+    /** v0.6.11-beta 删除节点: 订阅自带节点本机隐藏的稳定标识
+     *  (名称+协议+地址+端口)。更新订阅后同标识节点不复活;
+     *  面板改名/换地址后标识变了, 旧墓碑可在恢复入口清掉。 */
+    static String nodeKey(SubNode n) {
+        if (n == null) return "";
+        String server = n.server == null ? "" : n.server.trim().toLowerCase(Locale.US);
+        while (server.endsWith(".")) server = server.substring(0, server.length() - 1);
+        return (n.name == null ? "" : n.name.trim()) + "\n"
+            + (n.proto == null ? "" : n.proto.trim().toLowerCase(Locale.US)) + "\n"
+            + server + "\n" + n.port;
+    }
+    /** 墓碑列表编码成一个字符串存组里(随 servers_v2 持久化, 重启不丢)。 */
+    static String encodeHiddenKeys(List<String> keys) {
+        List<String> out = new ArrayList<>();
+        if (keys != null) for (String k : keys)
+            if (k != null && !k.isEmpty() && !out.contains(k)) out.add(k);
+        return String.join("\u0002", out);
+    }
+    static List<String> decodeHiddenKeys(String s) {
+        List<String> out = new ArrayList<>();
+        if (s == null || s.isEmpty()) return out;
+        for (String k : s.split("\u0002", -1))
+            if (!k.isEmpty() && !out.contains(k)) out.add(k);
+        return out;
+    }
+    static List<String> addHiddenKey(List<String> keys, SubNode n) {
+        List<String> out = decodeHiddenKeys(encodeHiddenKeys(keys));
+        String k = nodeKey(n);
+        if (!k.isEmpty() && !out.contains(k)) out.add(k);
+        return out;
+    }
+    /** 订阅节点过滤掉本机已删除(墓碑)的, 其余原序保留。克隆行不走这里。 */
+    static List<SubNode> visibleNodes(List<SubNode> nodes, List<String> hiddenKeys) {
+        List<SubNode> out = new ArrayList<>();
+        if (nodes == null) return out;
+        java.util.Set<String> hidden = new HashSet<>(
+            hiddenKeys == null ? Collections.emptyList() : hiddenKeys);
+        for (SubNode n : nodes) if (!hidden.contains(nodeKey(n))) out.add(n);
+        return out;
+    }
+    /** 显示列表 = 可见订阅节点 + 克隆行(克隆与订阅重名时跳过克隆, 防串台)。 */
+    static List<SubNode> mergeClones(List<SubNode> visible, List<SubNode> clones) {
+        List<SubNode> out = new ArrayList<>(visible == null ? Collections.emptyList() : visible);
+        if (clones == null) return out;
+        java.util.Set<String> taken = new HashSet<>();
+        for (SubNode n : out) taken.add(n.name);
+        for (SubNode c : clones) if (c != null && !taken.contains(c.name)) out.add(c);
+        return out;
+    }
+    /** 恢复列表里一条墓碑的人话标签: 名称 · 协议 · 地址:端口。 */
+    static String hiddenLabel(String key) {
+        if (key == null) return "";
+        String[] p = key.split("\n", -1);
+        if (p.length < 4) return key.replace("\n", " · ");
+        return p[0] + " · " + p[1] + " · " + p[2] + ":" + p[3];
+    }
+    /** 删除拦截: 正在连接/已连接的节点不许删(先断开), 测速/一键进行中
+     *  不许删(候选队列已取快照, 删了还会测到/连上)。空串=可删。 */
+    static String deleteBlockedReason(SubNode n, SubNode current, boolean busy) {
+        if (n == null) return "这个节点已经不在列表里了";
+        if (current != null && (n == current || nodeKey(n).equals(nodeKey(current))))
+            return "这个节点正在连接中，先断开再删除";
+        if (busy) return "正在测速/一键连接，等它跑完或先断开再删除";
+        return "";
+    }
+    static boolean canClonePreferred(SubNode n) {
+        if (n == null || n.yamlBlock == null) return false;
+        String p = n.proto == null ? "" : n.proto.toLowerCase(Locale.US);
+        if (p.contains("httpupgrade")) return true;
+        return p.contains("vmess") && n.yamlBlock.contains("ws-opts");
+    }
+    static String yamlHost(SubNode n) { // 现有 Host 预填弹窗
+        if (n == null || n.yamlBlock == null) return "";
+        java.util.regex.Matcher m = java.util.regex.Pattern
+            .compile("(?m)^\\s+Host:\\s*'?([^'\\n]+)'?\\s*$").matcher(n.yamlBlock);
+        return m.find() ? m.group(1).trim() : "";
+    }
+    static boolean validHost(String s) {
+        return s != null && s.matches("[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+");
+    }
+    /** v0.6.10 橙云域名归一: 容忍粘贴带 https://、路径、端口、末尾点。 */
+    static String normalizeDomain(String s) {
+        if (s == null) return "";
+        String t = s.trim().toLowerCase(Locale.US).replaceFirst("^https?://", "");
+        int cut = t.length();
+        for (char ch : new char[]{'/', ':', '?', '#', ' ', '\t', '\n'}) {
+            int i = t.indexOf(ch); if (i >= 0 && i < cut) cut = i; }
+        t = t.substring(0, cut);
+        while (t.endsWith(".")) t = t.substring(0, t.length() - 1);
+        return t;
+    }
+    /** v0.6.10 预填优先级: 源节点自带 > 本机记住 > 空(都先归一+校验)。 */
+    static String prefillDomain(String nodeDomain, String remembered) {
+        String n = normalizeDomain(nodeDomain);
+        if (validHost(n)) return n;
+        String r = normalizeDomain(remembered);
+        return validHost(r) ? r : "";
+    }
+    /** v0.6.10 日志打码: 只露首字母与后缀, 如 c***.example.com。 */
+    static String maskDomain(String s) {
+        String t = normalizeDomain(s);
+        if (t.isEmpty()) return "(空)";
+        int dot = t.indexOf('.');
+        if (dot <= 0) return t.charAt(0) + "***";
+        return t.charAt(0) + "***" + t.substring(dot);
+    }
+    /** v0.6.10 记住键: 按组标识(种类+订阅链接, 无链接用节点原文)哈希,
+     *  键里不出现订阅链接原文; 改组名/更新订阅不换键, 换组必换键。 */
+    static String cfDomainKey(String kind, String url, String raw) {
+        String id = (kind == null ? "pair" : kind) + "|"
+            + (url != null && !url.trim().isEmpty() ? url.trim() : "raw:" + (raw == null ? "" : raw.trim()));
+        try {
+            byte[] h = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(id.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder("cf_domain_");
+            for (int i = 0; i < 8; i++) sb.append(String.format(Locale.US, "%02x", h[i]));
+            return sb.toString();
+        } catch (Exception e) { return "cf_domain_" + Integer.toHexString(id.hashCode()); }
+    }
+    /** v0.6.10 是否要写回面板: 只有自家配对组; 域名变了或上次没写成都要写。 */
+    static boolean shouldWriteBack(String kind, String prevDomain, String newDomain, boolean synced) {
+        if ("import".equals(kind)) return false;
+        String nd = normalizeDomain(newDomain);
+        if (!validHost(nd)) return false;
+        return !nd.equals(normalizeDomain(prevDomain)) || !synced;
+    }
+    static int clonePort(SubNode src) {
+        return src != null && src.proto != null
+            && src.proto.toLowerCase(Locale.US).contains("httpupgrade") ? 2087 : 2086;
+    }
+    /** v0.6.10 一键生成去重: 同源节点名+同入口+同端口+同协议+同橙云域名
+     *  的克隆已在列表里就算已有(含单条克隆时加的 (2) 后缀)。 */
+    static boolean cloneAlreadyExists(List<SubNode> existing, SubNode src, String address, String domain) {
+        if (existing == null || src == null) return false;
+        String addr = normalizeDomain(address), dom = normalizeDomain(domain);
+        String base = src.name + " · 优选 " + addr.split("\\.")[0];
+        for (SubNode n : existing) {
+            if (n == null || !n.cloned) continue;
+            if (!addr.equalsIgnoreCase(n.server == null ? "" : n.server)) continue;
+            if (n.port != clonePort(src)) continue;
+            if (n.proto == null || src.proto == null || !n.proto.equalsIgnoreCase(src.proto)) continue;
+            if (!dom.equals(normalizeDomain(yamlHost(n)))) continue;
+            if (n.name != null && (n.name.equals(base) || n.name.startsWith(base + " ("))) return true;
+        }
+        return false;
+    }
+    /** v0.6.10 一键生成还缺哪几个入口(lb1–lb8 顺序, 已有跳过)。 */
+    static List<String> missingPreferredAddresses(List<SubNode> existing, SubNode src, String domain) {
+        List<String> out = new ArrayList<>();
+        for (String a : PREFERRED_HOSTS)
+            if (!cloneAlreadyExists(existing, src, a, domain)) out.add(a);
+        return out;
+    }
+    /** 克隆; 失败返回 null 并把原因写进 errOut[0]。 */
+    static SubNode clonePreferred(SubNode src, String address, String host, String[] errOut) {
+        if (!canClonePreferred(src)) { errOut[0] = "这个节点套不了 Cloudflare，只有 VMess 和 VLESS HTTPUpgrade 能克隆改优选"; return null; }
+        address = normalizeDomain(address);
+        host = normalizeDomain(host);
+        if (!validHost(address)) { errOut[0] = "入口地址不对，选 lb1–lb8 或手填一个域名"; return null; }
+        if (!validHost(host)) { errOut[0] = "橙云域名不对，填你自己在 Cloudflare 开了橙色云朵的那个域名"; return null; }
+        boolean hu = src.proto.toLowerCase(Locale.US).contains("httpupgrade");
+        int port = hu ? 2087 : 2086;
+        String shortName = address.split("\\.")[0];
+        String name = src.name + " · 优选 " + shortName;
+        String y = src.yamlBlock;
+        y = y.replaceFirst("(?m)^name:.*$", "name: " + q(name));
+        y = y.replaceFirst("(?m)^server:.*$", "server: " + q(address));
+        y = y.replaceFirst("(?m)^port:.*$", "port: " + port);
+        // Host: 有则换, 无则在 ws-opts 下补 headers
+        if (java.util.regex.Pattern.compile("(?m)^\\s+Host:.*$").matcher(y).find())
+            y = y.replaceFirst("(?m)^(\\s+)Host:.*$", "$1Host: " + q(host));
+        else
+            y = y.replaceFirst("(?m)^(\\s+path:.*)$", "$1\n  headers:\n    Host: " + q(host));
+        // SNI/servername: 有则换成橙云域名
+        if (java.util.regex.Pattern.compile("(?m)^servername:.*$").matcher(y).find())
+            y = y.replaceFirst("(?m)^servername:.*$", "servername: " + q(host));
+        if (java.util.regex.Pattern.compile("(?m)^sni:.*$").matcher(y).find())
+            y = y.replaceFirst("(?m)^sni:.*$", "sni: " + q(host));
+        SubNode c = new SubNode();
+        c.name = name; c.proto = src.proto; c.server = address; c.port = port;
+        c.yamlBlock = y; c.cloned = true;
+        return c;
     }
 
     static SubNode parseLink(String link) {
