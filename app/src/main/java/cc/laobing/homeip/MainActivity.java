@@ -32,7 +32,7 @@ import kotlin.Unit;
 
 /** 云上老兵·家宽 App v0.1 双模式 MVP：免费直连 VPNGate / 我的服务器（配对占位）。Clean-room 自研。 */
 public class MainActivity extends Activity {
-    static final String APP_VERSION = "v0.6.11"; // 标题/反馈摘要共用, 与 manifest versionName 同步改
+    static final String APP_VERSION = "v0.6.12"; // 标题/反馈摘要共用, 与 manifest versionName 同步改
     // v0.6.1 反馈帖占位链接：博客帖子尚未发布，发布后必须核对实际 URL 再改此常量（改完发新版）。
     static final String FEEDBACK_URL = "https://laobing.loveyaogu.com/posts/homeip-app-feedback.html";
     // v0.6.2 版本更新检查: 查 GitHub 仓库最新 Release 的 tag_name 与当前 versionName 比较
@@ -92,7 +92,7 @@ public class MainActivity extends Activity {
     LinearLayout freePane, serverPane, directInfo, warpInfo, pairPane; android.widget.ScrollView serverScroll; EditText serverInput; TextView pairedBar; // v0.4.5 配对后收起订阅框
     // v0.4.0 服务器配对
     final List<Server.SubNode> subNodes = Collections.synchronizedList(new ArrayList<>());
-    ListView serverList; ArrayAdapter<String> serverAdapter;
+    LinearLayout serverList; // v0.6.12 整页滚动: 行视图铺开, 不再嵌套ListView截走滑动
     volatile Server.SubNode serverCurrent; volatile int serverGen = 0; volatile boolean serverConnected = false;
     Process probeProc; TextView rootLogLabel;
     // v0.4.2 出口节点（配对后显示，点节点/按国家切换服务器家宽出口）
@@ -108,13 +108,13 @@ public class MainActivity extends Activity {
     // v0.4.9 一键连接(自动选最快): autoBusy覆盖测速+逐个尝试全程, autoGen取消令牌
     Button autoBtn; volatile boolean autoBusy = false, pendingAuto = false;
     Button homeAutoBtn; Button discBtn, srvDiscBtn; // v0.6.8 没连接不显示断开
-    Button restoreBtn; // v0.6.11-beta 恢复已删除节点(当前组有墓碑才显示)
+    Button restoreBtn; // v0.6.12 恢复已删除节点(任一组有墓碑就显示, 放在按钮行下不被列表埋住)
     volatile boolean autoHomeOnly = false; // v0.6.8 一键连最快（家宽）(只服务器页)
     Button freeAutoBtn; volatile boolean pendingFreeAuto = false; // v0.6.3 免费一键: 测速完自动连最快
     volatile int autoGen = 0; List<Server.SubNode> autoQueue = new ArrayList<>();
     int autoIdx = 0; volatile Server.SubNode autoCandidate = null;
     final List<String> autoTriedFails = new ArrayList<>();
-    ListView exitList; ArrayAdapter<String> exitAdapter;
+    LinearLayout exitList; // v0.6.12 同上: 出口节点行铺开在整页滚动里
     final List<JSONObject> exitNodes = new ArrayList<>();
     volatile boolean exitSwitching = false;
 // v0.5.8 两Tab: 0免费连接(WARP优先自动回退直连) 1服务器配对; connMode=实际连接模式 0直连 1WARP链式 2服务器配对(切换Tab不断开, 状态卡全局)
@@ -647,14 +647,28 @@ row.addView(b, new LinearLayout.LayoutParams(0, -2, 1));} // v0.3.0 等宽四等
             srvRow.addView(b, new LinearLayout.LayoutParams(0, -2, 1)); }
         serverPane.addView(srvRow); // v0.4.7 按钮行移出收起区: 收起后测速/断开仍可点, 不必展开露出订阅链接+令牌
         LinearLayout srvRow2 = new LinearLayout(this); // v0.6.7 更新订阅/排序(与Windows对齐)
-        Button updBtn = btn("🔄 更新订阅"), sortBtn = btn("↕ 按延时排序"), updAllBtn = btn("🔄 更新全部");
+        Button updBtn = btn("🔄 更新订阅"), sortBtn = btn("↕ 按延时排序"),
+            sortNameBtn = btn("🔤 按名称排序"), updAllBtn = btn("🔄 更新全部");
         updBtn.setOnClickListener(v -> updateSubscription(activeSrv, true));
-        sortBtn.setOnClickListener(v -> { synchronized (subNodes) { Server.sortByLatency(subNodes); }
+        sortBtn.setOnClickListener(v -> { getPreferences(MODE_PRIVATE).edit().putBoolean("sort_name", false).apply();
+            synchronized (subNodes) { Server.sortByLatency(subNodes); }
             renderServer(); toast("已按延时排序（通的在前，不通沉底）"); });
+        sortNameBtn.setOnClickListener(v -> { getPreferences(MODE_PRIVATE).edit().putBoolean("sort_name", true).apply();
+            synchronized (subNodes) { Server.sortByName(subNodes); }
+            renderServer(); toast("已按名称排序（lb1→lb8 自然序），测速完保持名称序"); });
         updAllBtn.setOnClickListener(v -> updateAllSubscriptions());
-        for (Button b: new Button[]{updBtn, sortBtn, updAllBtn}) { b.setSingleLine(true); b.setTextSize(13);
+        for (Button b: new Button[]{updBtn, sortBtn, sortNameBtn, updAllBtn}) { b.setSingleLine(true); b.setTextSize(12);
             srvRow2.addView(b, new LinearLayout.LayoutParams(0, -2, 1)); }
         serverPane.addView(srvRow2);
+        // v0.6.12 恢复已删除节点入口: 紧贴按钮行下方(列表上方易被滑走看不见),
+        // 任一组有本机删除记录就显示总条数, 无记录不显示
+        restoreBtn = btn("↩ 恢复已删除节点");
+        restoreBtn.setSingleLine(true); restoreBtn.setTextSize(14);
+        restoreBtn.setTypeface(null, android.graphics.Typeface.BOLD);
+        restoreBtn.setBackgroundColor(Color.rgb(255,243,224)); restoreBtn.setTextColor(Color.rgb(230,81,0));
+        restoreBtn.setVisibility(View.GONE);
+        restoreBtn.setOnClickListener(v -> restoreHiddenDialog());
+        serverPane.addView(restoreBtn, new LinearLayout.LayoutParams(-1, dp(44)));
         TextView sec1 = tv("① 连服务器", 15, Color.rgb(13,71,161));
         sec1.setTypeface(null, android.graphics.Typeface.BOLD); sec1.setPadding(0, dp(6), 0, 0); serverPane.addView(sec1);
         TextView sec1Desc = tv("配对好以后，点蓝色大按钮就行，自动选最快。也可以手动点下面任意一行。", 12, Color.rgb(84,110,122));
@@ -681,33 +695,8 @@ row.addView(b, new LinearLayout.LayoutParams(0, -2, 1));} // v0.3.0 等宽四等
         LinearLayout.LayoutParams homeLp = new LinearLayout.LayoutParams(-1, dp(48));
         homeLp.setMargins(0, dp(6), 0, dp(4));
         serverPane.addView(homeAutoBtn, homeLp);
-        // v0.6.11-beta 恢复已删除节点: 当前组有本机删除记录才显示(条数随删/恢复走)
-        restoreBtn = btn("↩ 恢复已删除节点");
-        restoreBtn.setSingleLine(true); restoreBtn.setTextSize(13);
-        restoreBtn.setVisibility(View.GONE);
-        restoreBtn.setOnClickListener(v -> restoreHiddenDialog());
-        serverPane.addView(restoreBtn);
-        serverList = new ListView(this);
-        serverAdapter = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, new ArrayList<>()) {
-            @Override public View getView(int pos, View cv, android.view.ViewGroup parent) {
-                TextView t=(TextView)super.getView(pos,cv,parent); t.setTextSize(13); t.setPadding(12,6,12,6);
-                Server.SubNode n=pos<subNodes.size()?subNodes.get(pos):null;
-                // v0.6.8 直连整行标黄(红色只表不通): 出口是服务器IP不是家宽
-                boolean direct = n != null && n.directExit();
-                if(n!=null && n==serverCurrent && serverConnected){ t.setBackgroundColor(Color.rgb(200,230,201));
-                    t.setTextColor(direct ? Color.rgb(230,81,0) : Color.rgb(27,94,32)); }
-                else if(n!=null && n.unreachable()){ t.setBackgroundColor(Color.rgb(238,238,238));
-                    t.setTextColor(Color.rgb(198,40,40)); } // v0.6.8 测速不通红字(红色只表不通), 仍可手动点
-                else if(direct){ t.setBackgroundColor(Color.rgb(255,248,225)); t.setTextColor(Color.rgb(230,81,0)); }
-                else { t.setBackgroundColor(Color.WHITE); t.setTextColor(Color.rgb(38,50,56)); }
-                return t; } };
-        serverList.setAdapter(serverAdapter);
-        serverList.setOnItemClickListener((pp, v, i, id) -> { if (i < subNodes.size()) {
-            if (autoBusy) cancelAuto("手动点协议, 取消一键连接"); // v0.4.9 手动意图优先
-            connectServer(subNodes.get(i)); } });
-        serverList.setOnItemLongClickListener((pp, v, i, id) -> { // v0.6.11-beta 长按菜单: 克隆改优选/删除(长按+确认, 不误触连接)
-            if (i < subNodes.size()) nodeMenu(subNodes.get(i)); return true; });
-        serverPane.addView(serverList, new LinearLayout.LayoutParams(-1, dp(310))); // v0.5.9 六协议完整显示, AnyTLS不再被裁
+        serverList = new LinearLayout(this); serverList.setOrientation(LinearLayout.VERTICAL);
+        serverPane.addView(serverList, new LinearLayout.LayoutParams(-1, -2)); // v0.6.12 行铺开, 整页一滑到底
         // v0.4.2 出口节点区：配对成功后显示，未配对隐藏
         exitPane = new LinearLayout(this); exitPane.setOrientation(LinearLayout.VERTICAL);
         exitPane.setVisibility(View.GONE);
@@ -719,28 +708,11 @@ row.addView(b, new LinearLayout.LayoutParams(0, -2, 1));} // v0.3.0 等宽四等
         exitHeader.setTypeface(null, android.graphics.Typeface.BOLD);
         exitPane.addView(exitHeader);
         exitCountries = new LinearLayout(this); exitCountries.setOrientation(LinearLayout.VERTICAL);
-        android.widget.ScrollView countryScroll = new android.widget.ScrollView(this);
-        countryScroll.addView(exitCountries);
-        exitPane.addView(countryScroll, new LinearLayout.LayoutParams(-1, dp(116))); // v0.6.0 国家网格保底两行高(2*58dp), 多了网格内滚动
+        exitPane.addView(exitCountries, new LinearLayout.LayoutParams(-1, -2)); // v0.6.12 国家网格铺开, 不嵌套滚动
         exitListHeader = tv("", 12, Color.rgb(84,110,122)); exitListHeader.setMaxLines(2);
         exitPane.addView(exitListHeader);
-        exitList = new ListView(this);
-        exitAdapter = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, new ArrayList<>()) {
-            @Override public View getView(int pos, View cv, android.view.ViewGroup parent) {
-                TextView t=(TextView)super.getView(pos,cv,parent); t.setTextSize(13); t.setPadding(12,7,12,7);
-                JSONObject n=pos<exitNodes.size()?exitNodes.get(pos):null;
-                if(n!=null && n.optBoolean("active")){ t.setBackgroundColor(Color.rgb(200,230,201)); t.setTextColor(Color.rgb(27,94,32)); }
-                else { t.setBackgroundColor(Color.WHITE); t.setTextColor(Color.rgb(38,50,56)); }
-                return t; } };
-        exitList.setAdapter(exitAdapter);
-        exitList.setOnItemClickListener((pp, v, i, id) -> { if (i < exitNodes.size()) {
-            JSONObject n = exitNodes.get(i);
-            if (n.optBoolean("active")) { toast("● 这台已经是当前出口"); return; }
-            String label = flagOf(n.optString("country_code")) + " "
-                + countryCnCode(n.optString("country_code"), n.optString("country")) + "节点 " + n.optString("ip");
-            toast("正在切换出口到 " + label + "…");
-            switchExit(new JSONObject(), "node_id", n.optString("id"), label); } });
-        exitPane.addView(exitList, new LinearLayout.LayoutParams(-1, dp(260))); // v0.6.0 固定高, 页面整体滚动时不被挤没
+        exitList = new LinearLayout(this); exitList.setOrientation(LinearLayout.VERTICAL);
+        exitPane.addView(exitList, new LinearLayout.LayoutParams(-1, -2)); // v0.6.12 出口节点行铺开, 整页一滑到底
         serverPane.addView(exitPane);
         // v0.6.0 服务器配对页整体可滚动: 外屏高度不够时下滑看国家网格, 日志栏固定在滚动区外不遮挡
         serverScroll = new android.widget.ScrollView(this);
@@ -782,12 +754,9 @@ logRow.addView(b, new LinearLayout.LayoutParams(0, -2, 1));}
     int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
     // v0.4.5 订阅拉取成功后收起成一行, 点展开改链接/测速/扫码
     void collapsePairing() { runOnUiThread(() -> { if (pairPane == null) return;
-        String u = serverInput.getText().toString().trim();
-        String host = u.replaceFirst("^https?://", ""); int cut = host.length();
-        for (char ch : new char[]{'/', ':', '?'}) { int i = host.indexOf(ch); if (i >= 0 && i < cut) cut = i; }
-        host = host.substring(0, cut); String first = host.split("\\.")[0];
         Srv a = activeServer();
-        pairedBar.setText((a != null && "import".equals(a.kind) ? "✅ 已导入 " : "✅ 已配对 ") + (a != null && !a.name.isEmpty() ? a.name : first.isEmpty() ? "服务器" : first + (host.contains(".") ? "…" : "")) + "（点展开修改/导入）");
+        // 组头只显示组名，不露订阅域名（录屏防露出）；没改名就叫服务器
+        pairedBar.setText((a != null && "import".equals(a.kind) ? "✅ 已导入 " : "✅ 已配对 ") + (a != null && !a.name.isEmpty() ? a.name : "服务器") + "（点展开修改/导入）");
         pairPane.setVisibility(View.GONE); pairedBar.setVisibility(View.VISIBLE); }); }
     void expandPairing() { if (pairPane != null) pairPane.setVisibility(View.VISIBLE); if (pairedBar != null) pairedBar.setVisibility(View.GONE); }
     void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
@@ -1926,62 +1895,88 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
         }
         renderServer(); renderServerBar();
     }
-    void restoreHiddenDialog() { // 逐条恢复 + 全部恢复: 误删一条不用全回来, 删了一批也能一键找回
-        Srv v = activeServer(); if (v == null) return;
-        List<String> keys = hiddenKeys(v);
-        if (keys.isEmpty()) { toast("这一组没有已删除的节点"); return; }
-        String[] labels = new String[keys.size()];
-        for (int i = 0; i < keys.size(); i++) labels[i] = Server.hiddenLabel(keys.get(i));
-        new AlertDialog.Builder(this).setTitle("恢复已删除节点（" + keys.size() + "条）")
-            .setMessage("点一条恢复一条，或点下面「全部恢复」。恢复后回到列表最后，点测速重新排序。")
-            .setItems(labels, (d, w) -> restoreHidden(v,
-                java.util.Collections.singletonList(keys.get(w))))
-            .setPositiveButton("全部恢复", (d, w) -> restoreHidden(v, keys))
+    void restoreHiddenDialog() { // v0.6.12 跨组逐条恢复 + 全部恢复
+        List<Srv> owners = new ArrayList<>(); List<String> allKeys = new ArrayList<>(); List<String> labels = new ArrayList<>();
+        for (Srv v : servers) for (String k : hiddenKeys(v)) {
+            owners.add(v); allKeys.add(k);
+            labels.add((v.name.isEmpty() ? "服务器" : v.name) + " · " + Server.hiddenLabel(k));
+        }
+        if (allKeys.isEmpty()) { toast("没有已删除的节点"); updateRestoreBtn(); return; }
+        new AlertDialog.Builder(this).setTitle("恢复已删除节点（" + allKeys.size() + "条）")
+            .setMessage("点一条恢复一条，或点下面「全部恢复」。恢复后回到对应组列表，点测速重新排序。")
+            .setItems(labels.toArray(new String[0]), (d, w) -> restoreHidden(owners.get(w),
+                java.util.Collections.singletonList(allKeys.get(w))))
+            .setPositiveButton("全部恢复", (d, w) -> {
+                for (Srv v : servers) { List<String> ks = hiddenKeys(v);
+                    if (!ks.isEmpty()) restoreHidden(v, ks); } })
             .setNegativeButton("取消", null).show();
     }
     void restoreHidden(Srv v, List<String> keysToRestore) {
-        if (v != activeServer()) { toast("已经切到别的组了，重新打开恢复入口"); return; }
         List<String> keys = hiddenKeys(v);
         keys.removeAll(keysToRestore);
         v.hidden = Server.encodeHiddenKeys(keys);
         saveServers();
-        java.util.Set<String> present = new java.util.HashSet<>();
-        synchronized (subNodes) { for (Server.SubNode n : subNodes) present.add(Server.nodeKey(n)); }
         int restored = 0;
-        synchronized (subNodes) {
-            for (Server.SubNode n : Server.parseSubscription(v.raw))
-                if (keysToRestore.contains(Server.nodeKey(n)) && !present.contains(Server.nodeKey(n))) {
-                    subNodes.add(n); restored++; }
-        }
-        renderServer(); renderServerBar();
+        if (v == activeServer()) { // 当前组行立刻回来; 非当前组只清墓碑, 切过去即显示
+            java.util.Set<String> present = new java.util.HashSet<>();
+            synchronized (subNodes) { for (Server.SubNode n : subNodes) present.add(Server.nodeKey(n)); }
+            synchronized (subNodes) {
+                for (Server.SubNode n : Server.parseSubscription(v.raw))
+                    if (keysToRestore.contains(Server.nodeKey(n)) && !present.contains(Server.nodeKey(n))) {
+                        subNodes.add(n); restored++; }
+            }
+            renderServer(); renderServerBar();
+        } else { restored = keysToRestore.size(); updateRestoreBtn(); renderServerBar(); }
         if (restored > 0) {
-            log("[删除节点] 已恢复 " + restored + " 条到列表，本组还剩已删除 " + keys.size() + " 条");
-            toast("已恢复 " + restored + " 条，在列表最后，点测速重新排序");
+            log("[删除节点] 已恢复 " + restored + " 条到「" + v.name + "」列表，本组还剩已删除 " + keys.size() + " 条");
+            toast("已恢复 " + restored + " 条" + (v == activeServer() ? "，在列表里，点测速重新排序" : "到「" + v.name + "」组"));
         } else {
             log("[删除节点] 要恢复的节点订阅里已经没有了，只清掉删除记录，本组还剩 " + keys.size() + " 条");
             toast("订阅里已经没有这条了，只清掉了删除记录");
         }
+        updateRestoreBtn();
     }
 
     // ===== v0.4.0 服务器配对 =====
-    void renderServer() { final List<Server.SubNode> snap = new ArrayList<>(subNodes);
-        runOnUiThread(() -> { if (serverAdapter == null) return;
-        if (serverList != null) { // v0.5.9 按协议数给足高度, 五条完整显示; 超过五条列表内滚动
-            // v0.6.5 直出行多一行红字警告, 行高62->80dp防裁切
-            android.view.ViewGroup.LayoutParams lp = serverList.getLayoutParams();
-            lp.height = dp(84 * Math.max(1, Math.min(10, snap.size()))); // v0.6.7 导入几百节点最多露10行, 框内滚动
-            serverList.setLayoutParams(lp);
-        }
-        serverAdapter.clear();
-        for (Server.SubNode n : snap)
-            serverAdapter.add((Server.canClonePreferred(n) ? "（长按克隆/删除）" : "（长按删除）") + (n == serverCurrent && serverConnected ? "● 已连接（点我断开） "
+    void updateRestoreBtn() { // v0.6.12 任一组有删除记录就显示总条数, 无记录不显示
+        if (restoreBtn == null) return;
+        int total = 0;
+        for (Srv v : servers) total += hiddenKeys(v).size();
+        final int n = total;
+        runOnUiThread(() -> {
+            restoreBtn.setVisibility(n > 0 ? View.VISIBLE : View.GONE);
+            if (n > 0) restoreBtn.setText("↩ 恢复已删除节点（" + n + "条）");
+        });
+    }
+    void renderServer() { if (getPreferences(MODE_PRIVATE).getBoolean("sort_name", false))
+            synchronized (subNodes) { Server.sortByName(subNodes); } // v0.6.12 记住名称排序, 加载/更新后保持
+        final List<Server.SubNode> snap = new ArrayList<>(subNodes);
+        runOnUiThread(() -> { if (serverList == null) return;
+        // v0.6.12 行视图复用: 测速逐条刷新不重建几百行; 行铺开在整页ScrollView里一滑到底
+        while (serverList.getChildCount() > snap.size()) serverList.removeViewAt(serverList.getChildCount() - 1);
+        for (int i = 0; i < snap.size(); i++) {
+            Server.SubNode n = snap.get(i);
+            TextView t;
+            if (i < serverList.getChildCount()) t = (TextView) serverList.getChildAt(i);
+            else { t = new TextView(this); t.setTextSize(13); t.setPadding(dp(6), dp(6), dp(6), dp(6));
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+                lp.setMargins(0, 0, 0, dp(1)); serverList.addView(t, lp); }
+            t.setText((Server.canClonePreferred(n) ? "（长按克隆/删除）" : "（长按删除）")
+                + (n == serverCurrent && serverConnected ? "● 已连接（点我断开） "
                 : n.unreachable() ? "⚪ 当前网络不通（仍可手动点） " : "👉 点我连接 ") + n.label());
-        serverAdapter.notifyDataSetChanged();
-        if (restoreBtn != null) { // v0.6.11-beta 当前组有已删除才显示恢复入口+条数
-            int hiddenN = hiddenKeys(activeServer()).size();
-            restoreBtn.setVisibility(hiddenN > 0 ? View.VISIBLE : View.GONE);
-            if (hiddenN > 0) restoreBtn.setText("↩ 恢复已删除节点（" + hiddenN + "条）");
-        } });
+            boolean direct = n.directExit(); // v0.6.8 直连整行标黄(红色只表不通)
+            if (n == serverCurrent && serverConnected) { t.setBackgroundColor(Color.rgb(200,230,201));
+                t.setTextColor(direct ? Color.rgb(230,81,0) : Color.rgb(27,94,32)); }
+            else if (n.unreachable()) { t.setBackgroundColor(Color.rgb(238,238,238)); t.setTextColor(Color.rgb(198,40,40)); }
+            else if (direct) { t.setBackgroundColor(Color.rgb(255,248,225)); t.setTextColor(Color.rgb(230,81,0)); }
+            else { t.setBackgroundColor(Color.WHITE); t.setTextColor(Color.rgb(38,50,56)); }
+            if (t.getTag() != n) { t.setTag(n); final Server.SubNode fn = n;
+                t.setOnClickListener(v -> { if (autoBusy) cancelAuto("手动点协议, 取消一键连接");
+                    connectServer(fn); });
+                t.setOnLongClickListener(v -> { nodeMenu(fn); return true; }); }
+        }
+        });
+        updateRestoreBtn();
         updateAutoBtn(); } // v0.4.9 大按钮状态随连接状态同步
     // ===== v0.4.8 多服务器配对 =====
     Srv activeServer() { return activeSrv >= 0 && activeSrv < servers.size() ? servers.get(activeSrv) : null; }
@@ -2087,9 +2082,9 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
                 runOnUiThread(() -> exitPane.setVisibility(View.VISIBLE)); } catch (Exception ignored) {} }
             else { exitNodes.clear(); allExitNodes.clear(); exitCurrent = null; exitCountriesData = null;
                 selectedExitCountry = ""; panelExitIp = null;
-                runOnUiThread(() -> { exitAdapter.clear(); exitCountries.removeAllViews();
+                runOnUiThread(() -> { if (exitList != null) exitList.removeAllViews(); exitCountries.removeAllViews();
                     if (exitListHeader != null) exitListHeader.setText("");
-                    exitAdapter.notifyDataSetChanged(); exitHeader.setText("当前出口：拉取中…"); updateCard(); }); }
+                    exitHeader.setText("当前出口：拉取中…"); updateCard(); }); }
             refreshExitPane();
         } else expandPairing();
     }
@@ -2426,9 +2421,13 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
         final List<Server.SubNode> snap = new ArrayList<>(subNodes);
         pool.execute(() -> {
             try { if (runServerProbe(snap, false, 0)) {
-                synchronized (subNodes) { Server.sortByLatency(subNodes); } // v0.6.7 测完自动排序
+                boolean byName = getPreferences(MODE_PRIVATE).getBoolean("sort_name", false);
+                synchronized (subNodes) { if (byName) Server.sortByName(subNodes);
+                    else Server.sortByLatency(subNodes); } // v0.6.12 选了名称排序测速完不静默改序
                 renderServer();
-                runOnUiThread(() -> status.setText("状态：测速完成已按延时排序，点一键连接或点节点连接")); } }
+                runOnUiThread(() -> status.setText(byName
+                    ? "状态：测速完成，已保持名称排序（点按延时排序可切换）"
+                    : "状态：测速完成已按延时排序，点一键连接或点节点连接")); } }
             finally { serverTesting = false; }
         });
     }
@@ -2799,7 +2798,7 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
         return fallback == null || fallback.isEmpty() ? String.valueOf(code) : fallback;
     }
     void renderExitSelection() { // v0.5.9 国家网格 + 只列所选国家节点; 当前出口置顶, 出口IP以面板exit_ip为准
-        if (exitCountries == null || exitAdapter == null) return;
+        if (exitCountries == null || exitList == null) return;
         String currentCode = exitCurrent != null ? exitCurrent.optString("country_code").toUpperCase(Locale.US) : "";
         if (selectedExitCountry == null || selectedExitCountry.isEmpty()) selectedExitCountry = currentCode;
         // 国家清单: 优先面板countries, 缺失时从节点聚合
@@ -2850,12 +2849,6 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
                 row.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
             exitCountries.addView(row);
         }
-        if (exitCountries.getParent() instanceof View) { // 网格最多占三行高, 给节点列表留空间
-            View scroll = (View) exitCountries.getParent();
-            android.view.ViewGroup.LayoutParams lp = scroll.getLayoutParams();
-            if (lp != null) { lp.height = dp(58 * Math.max(Math.min(2, (codes.size() + 2) / 3), Math.min(3, (codes.size() + 2) / 3))); // v0.6.0 至少完整露2行
-                scroll.setLayoutParams(lp); }
-        }
         // 所选国家节点, 当前出口置顶
         List<JSONObject> shown = new ArrayList<>();
         for (JSONObject n : allExitNodes)
@@ -2873,7 +2866,8 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
             ? selName + "暂时没有可选节点，换个国家试试。"
             : "下面是" + selName + "的 " + shown.size() + " 台节点，点一台就换到这台"
               + (selectedExitCountry.equals(currentCode) ? "；● 当前出口在最上面。" : "。"));
-        exitNodes.clear(); exitAdapter.clear();
+        exitNodes.clear();
+        List<String> rowTexts = new ArrayList<>(); List<Boolean> rowActive = new ArrayList<>();
         for (JSONObject n : shown) {
             exitNodes.add(n);
             JSONObject p = n.optJSONObject("purity");
@@ -2882,22 +2876,45 @@ boolean viaWarp = connMode == 1 && warp!= null && warp.ready && proto.startsWith
             long lat = n.optLong("latency_ms", -1);
             String detail = purity + " · " + (lat >= 0 ? lat + "ms" : "延迟未测")
                 + (n.optString("isp").isEmpty() ? "" : " · " + n.optString("isp"));
+            rowActive.add(n.optBoolean("active"));
             if (n.optBoolean("active")) {
                 String exitIp = exitCurrent != null && !exitCurrent.optString("exit_ip").isEmpty()
                     ? exitCurrent.optString("exit_ip") : n.optString("ip");
                 String nodeIp = n.optString("ip");
-                exitAdapter.add("● 当前出口 " + flagOf(n.optString("country_code")) + " "
+                rowTexts.add("● 当前出口 " + flagOf(n.optString("country_code")) + " "
                     + countryCnCode(n.optString("country_code"), n.optString("country")) + " " + exitIp
                     + "\n" + detail
                     + (!nodeIp.isEmpty() && !nodeIp.equals(exitIp)
                         ? " · 节点IP " + nodeIp + "（与出口不同属正常）" : ""));
             } else {
-                exitAdapter.add(flagOf(n.optString("country_code")) + " "
+                rowTexts.add(flagOf(n.optString("country_code")) + " "
                     + countryCnCode(n.optString("country_code"), n.optString("country"))
                     + " 节点 " + n.optString("ip") + "\n" + detail + " · 点我切换");
             }
         }
-        exitAdapter.notifyDataSetChanged();
+        // v0.6.12 出口节点行铺开在整页滚动里(复用行视图), 不再嵌套ListView截走滑动
+        final List<JSONObject> snapExit = new ArrayList<>(exitNodes);
+        runOnUiThread(() -> {
+            while (exitList.getChildCount() > rowTexts.size()) exitList.removeViewAt(exitList.getChildCount() - 1);
+            for (int i = 0; i < rowTexts.size(); i++) {
+                TextView t;
+                if (i < exitList.getChildCount()) t = (TextView) exitList.getChildAt(i);
+                else { t = new TextView(this); t.setTextSize(13); t.setPadding(dp(6), dp(7), dp(6), dp(7));
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+                    lp.setMargins(0, 0, 0, dp(1)); exitList.addView(t, lp); }
+                t.setText(rowTexts.get(i));
+                if (rowActive.get(i)) { t.setBackgroundColor(Color.rgb(200,230,201)); t.setTextColor(Color.rgb(27,94,32)); }
+                else { t.setBackgroundColor(Color.WHITE); t.setTextColor(Color.rgb(38,50,56)); }
+                JSONObject n = snapExit.get(i);
+                if (t.getTag() != n) { t.setTag(n); final JSONObject fn = n;
+                    t.setOnClickListener(v -> {
+                        if (fn.optBoolean("active")) { toast("● 这台已经是当前出口"); return; }
+                        String label = flagOf(fn.optString("country_code")) + " "
+                            + countryCnCode(fn.optString("country_code"), fn.optString("country")) + "节点 " + fn.optString("ip");
+                        toast("正在切换出口到 " + label + "…");
+                        switchExit(new JSONObject(), "node_id", fn.optString("id"), label); }); }
+            }
+        });
     }
     String httpPanel(String method, String url, String json) throws Exception {
         try { return httpPanelOnce(method, url, json, false); }

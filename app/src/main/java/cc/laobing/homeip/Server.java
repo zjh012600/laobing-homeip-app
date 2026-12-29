@@ -84,6 +84,32 @@ class Server {
             return Long.compare(ha, hb);
         });
     }
+    /** v0.6.12 按名称排序: 自然序(数字段按数值, lb2 在 lb10 前), 稳定排序保原序。 */
+    static int naturalCompare(String a, String b) {
+        String x = a == null ? "" : a, y = b == null ? "" : b;
+        int i = 0, j = 0;
+        while (i < x.length() && j < y.length()) {
+            char cx = x.charAt(i), cy = y.charAt(j);
+            boolean dx = cx >= '0' && cx <= '9', dy = cy >= '0' && cy <= '9';
+            if (dx && dy) {
+                int si = i, sj = j;
+                while (i < x.length() && x.charAt(i) >= '0' && x.charAt(i) <= '9') i++;
+                while (j < y.length() && y.charAt(j) >= '0' && y.charAt(j) <= '9') j++;
+                String sx = x.substring(si, i).replaceFirst("^0+(?=\\d)", "");
+                String sy = y.substring(sj, j).replaceFirst("^0+(?=\\d)", "");
+                if (sx.length() != sy.length()) return Integer.compare(sx.length(), sy.length());
+                int c = sx.compareTo(sy);
+                if (c != 0) return c;
+                continue;
+            }
+            if (cx != cy) return Character.compare(cx, cy);
+            i++; j++;
+        }
+        return Integer.compare(x.length() - i, y.length() - j);
+    }
+    static void sortByName(List<SubNode> nodes) {
+        nodes.sort((a, b) -> naturalCompare(a.name, b.name));
+    }
     /** v0.6.5 QUIC版本协商探测包: Initial长包头+不支持的版本(0x12345678)+
      *  填充到1200字节(RFC9000: 客户端Initial须>=1200, 服务器对不支持版本
      *  应回Version Negotiation)。回包RTT=到服务器UDP延迟, 与TCP协议的
@@ -641,6 +667,10 @@ class Server {
             + "proxies:\n  - " + indent(block, "    ").trim() + "\n"
             + "proxy-groups:\n  - name: PROXY\n    type: select\n    proxies: [" + q(n.name) + "]\n"
             + "rules:\n"
+            // 拦入站 UDP 443 (QUIC/HTTP3) 逼浏览器回退 TCP/HTTP2 经代理走,
+            // Google/YouTube/Gemini 的 QUIC 经 UDP 转发常被掐; 只匹配入站
+            // 代理流量, 不影响 Hy2/TUIC 节点自身 UDP 出站与 DNS UDP 53。
+            + "  - AND,((NETWORK,UDP),(DST-PORT,443)),REJECT\n"
             + (chinaDirect ? "  - GEOSITE,cn,DIRECT\n  - GEOIP,CN,DIRECT,no-resolve\n" : "")
             + "  - MATCH,PROXY\n";
     }
